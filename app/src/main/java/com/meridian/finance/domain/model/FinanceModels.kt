@@ -1,0 +1,237 @@
+package com.meridian.finance.domain.model
+
+enum class AssetClass(
+    val displayName: String,
+    val shortLabel: String,
+    val isMarketTracked: Boolean,
+    val defaultAnnualRate: Double
+) {
+    STOCK_ETF(
+        displayName = "Stocks & ETFs",
+        shortLabel = "Equity",
+        isMarketTracked = true,
+        defaultAnnualRate = 0.095
+    ),
+    CRYPTO(
+        displayName = "Crypto",
+        shortLabel = "Crypto",
+        isMarketTracked = true,
+        defaultAnnualRate = 0.14
+    ),
+    CASH_HYSA(
+        displayName = "Cash & HYSA",
+        shortLabel = "Cash",
+        isMarketTracked = false,
+        defaultAnnualRate = 0.042
+    ),
+    BOND_CUSTOM(
+        displayName = "Bonds & Custom",
+        shortLabel = "Fixed",
+        isMarketTracked = false,
+        defaultAnnualRate = 0.052
+    )
+}
+
+enum class TimeRange(
+    val label: String,
+    val isEphemeralLive: Boolean,
+    val approxDays: Long?
+) {
+    LIVE("Live", isEphemeralLive = true, approxDays = 1L),
+    D1("1D", isEphemeralLive = true, approxDays = 1L),
+    D5("5D", isEphemeralLive = false, approxDays = 5L),
+    M1("1M", isEphemeralLive = false, approxDays = 30L),
+    M3("3M", isEphemeralLive = false, approxDays = 90L),
+    M6("6M", isEphemeralLive = false, approxDays = 180L),
+    YTD("YTD", isEphemeralLive = false, approxDays = null),
+    Y1("1Y", isEphemeralLive = false, approxDays = 365L),
+    Y5("5Y", isEphemeralLive = false, approxDays = 365L * 5L),
+    MAX("MAX", isEphemeralLive = false, approxDays = null)
+}
+
+enum class ForecastHorizon(val label: String, val years: Int) {
+    Y1("1Y", 1),
+    Y3("3Y", 3),
+    Y5("5Y", 5),
+    Y10("10Y", 10),
+    Y20("20Y", 20),
+    Y30("30Y", 30)
+}
+
+enum class ThemeMode(val label: String) {
+    DARK("Dark"),
+    LIGHT("Light"),
+    SYSTEM("System")
+}
+
+enum class AccentPalette(val label: String, val subtitle: String) {
+    OBSIDIAN_EMERALD("Obsidian Emerald", "Deep slate with crisp emerald"),
+    NORDIC_SAPPHIRE("Nordic Sapphire", "Cool midnight with cobalt blue"),
+    WARM_AMBER("Warm Amber", "Graphite with refined gold"),
+    MONOCHROME_SLATE("Monochrome", "High-contrast minimalist ink"),
+    DYNAMIC_YOU("Material You", "Adapts to device wallpaper")
+}
+
+enum class CurrencyCode(
+    val code: String,
+    val symbol: String,
+    val displayName: String,
+    val fallbackRateFromUsd: Double,
+    val fractionDigits: Int = 2
+) {
+    USD("USD", "$", "US Dollar", 1.0),
+    MXN("MXN", "MX$", "Mexican Peso", 20.0964),
+    EUR("EUR", "€", "Euro", 0.9361),
+    GBP("GBP", "£", "British Pound", 0.7823),
+    CAD("CAD", "CA$", "Canadian Dollar", 1.4416),
+    AUD("AUD", "A$", "Australian Dollar", 1.5470),
+    JPY("JPY", "¥", "Japanese Yen", 161.65, fractionDigits = 0),
+    CHF("CHF", "CHF ", "Swiss Franc", 0.8684),
+    INR("INR", "₹", "Indian Rupee", 92.59),
+    BRL("BRL", "R$", "Brazilian Real", 5.6767);
+
+    companion object {
+        val conversionTargets: List<CurrencyCode> = entries.filter { it != USD }
+    }
+}
+
+data class UserPreferences(
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val accentPalette: AccentPalette = AccentPalette.OBSIDIAN_EMERALD,
+    val targetCurrency: CurrencyCode = CurrencyCode.MXN,
+    val convertToTargetCurrency: Boolean = true,
+    val hideBalances: Boolean = false,
+    val liveAutoRefreshEnabled: Boolean = true,
+    val liveRefreshSeconds: Int = 30,
+    val sampleBannerDismissed: Boolean = false,
+    val lastEodSyncEpochMs: Long = 0L,
+    val lastEodSyncMarketDate: String = ""
+) {
+    val activeCurrency: CurrencyCode
+        get() = if (convertToTargetCurrency) targetCurrency else CurrencyCode.USD
+}
+
+/**
+ * Ephemeral quote held strictly in memory. Never written to the local Room database.
+ */
+data class LiveQuote(
+    val symbol: String,
+    val priceUsd: Double,
+    val previousCloseUsd: Double,
+    val marketState: String,
+    val fetchedAtEpochMs: Long
+) {
+    val dayChangeUsd: Double get() = priceUsd - previousCloseUsd
+    val dayChangePercent: Double
+        get() = if (previousCloseUsd > 0.0) ((priceUsd - previousCloseUsd) / previousCloseUsd) * 100.0 else 0.0
+}
+
+data class IntradayPoint(
+    val timestampEpochMs: Long,
+    val priceUsd: Double
+)
+
+data class ChartPoint(
+    val timestampEpochMs: Long,
+    val value: Double,
+    val label: String,
+    val lowBand: Double? = null,
+    val highBand: Double? = null
+)
+
+data class AssetHolding(
+    val id: Long = 0L,
+    val symbol: String,
+    val name: String,
+    val assetClass: AssetClass,
+    val quantity: Double,
+    val projectedAnnualRate: Double,
+    val rateSource: String,
+    val manualUnitPriceUsd: Double,
+    val lastClosePriceUsd: Double,
+    val lastCloseEpochDay: Long,
+    val createdAtEpochMs: Long
+)
+
+data class DailyCloseRecord(
+    val symbol: String,
+    val epochDay: Long,
+    val closePriceUsd: Double
+)
+
+data class AssetValuation(
+    val holding: AssetHolding,
+    val unitPriceDisplay: Double,
+    val totalValueDisplay: Double,
+    val totalValueUsd: Double,
+    val dayChangePercent: Double,
+    val dayChangeDisplay: Double,
+    val weightPercent: Double,
+    val isLiveQuoted: Boolean
+)
+
+data class ClassAllocation(
+    val assetClass: AssetClass,
+    val valueDisplay: Double,
+    val weightPercent: Double
+)
+
+data class PortfolioStats(
+    val totalValueDisplay: Double,
+    val periodChangeDisplay: Double,
+    val periodChangePercent: Double,
+    val dailyChangeDisplay: Double,
+    val dailyChangePercent: Double,
+    val weightedExpectedCagr: Double,
+    val topPerformer: AssetValuation?,
+    val laggard: AssetValuation?,
+    val allocations: List<ClassAllocation>,
+    val holdingCount: Int
+)
+
+data class AssetLookupResult(
+    val symbol: String,
+    val name: String,
+    val assetClass: AssetClass,
+    val currentPriceUsd: Double,
+    val projectedAnnualRate: Double,
+    val rateSource: String,
+    val isLiveQuery: Boolean
+)
+
+data class TickerSuggestion(
+    val symbol: String,
+    val name: String,
+    val exchange: String,
+    val assetClass: AssetClass
+)
+
+data class AssetForecastRow(
+    val holdingId: Long,
+    val symbol: String,
+    val name: String,
+    val assetClass: AssetClass,
+    val currentValueDisplay: Double,
+    val annualRate: Double,
+    val projectedValueDisplay: Double,
+    val projectedGainDisplay: Double,
+    val projectedGainPercent: Double,
+    val futureWeightPercent: Double
+)
+
+data class ForecastSummary(
+    val horizon: ForecastHorizon,
+    val currentTotalDisplay: Double,
+    val projectedBaseDisplay: Double,
+    val projectedConservativeDisplay: Double,
+    val projectedOptimisticDisplay: Double,
+    val totalProjectedGainDisplay: Double,
+    val totalProjectedGainPercent: Double,
+    val growthMultiple: Double,
+    val weightedCagr: Double,
+    val doublingYears: Double?,
+    val estimatedAnnualYieldAtHorizonDisplay: Double,
+    val monthlyContributionDisplay: Double,
+    val series: List<ChartPoint>,
+    val assetRows: List<AssetForecastRow>
+)

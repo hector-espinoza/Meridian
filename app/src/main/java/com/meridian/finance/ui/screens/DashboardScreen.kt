@@ -1,0 +1,628 @@
+package com.meridian.finance.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.meridian.finance.domain.model.AssetClass
+import com.meridian.finance.domain.model.AssetValuation
+import com.meridian.finance.domain.model.ChartPoint
+import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.TimeRange
+import com.meridian.finance.ui.MeridianUiState
+import com.meridian.finance.ui.components.AllocationSegmentedBar
+import com.meridian.finance.ui.components.AnimatedHeroBalance
+import com.meridian.finance.ui.components.CurrencyConversionBar
+import com.meridian.finance.ui.components.MeridianLineChart
+import com.meridian.finance.ui.components.MetricTile
+import com.meridian.finance.ui.components.PillSelectorRow
+import com.meridian.finance.ui.components.PulsingStatusDot
+import com.meridian.finance.ui.components.SleekCard
+import com.meridian.finance.ui.theme.LocalMeridianColors
+import com.meridian.finance.ui.util.Formatters
+
+@Composable
+fun DashboardScreen(
+    uiState: MeridianUiState,
+    isVaultEncrypted: Boolean,
+    onLockVaultNow: () -> Unit,
+    onSelectTimeRange: (TimeRange) -> Unit,
+    onSelectClassFilter: (AssetClass?) -> Unit,
+    onToggleConvertCurrency: (Boolean) -> Unit,
+    onToggleHideBalances: () -> Unit,
+    onRefreshLive: () -> Unit,
+    onLoadSample: () -> Unit,
+    onDismissSample: () -> Unit,
+    onNavigateToProfileAdd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extended = LocalMeridianColors.current
+    val prefs = uiState.preferences
+    val currency = uiState.activeCurrency
+    val hidden = prefs.hideBalances
+    var scrubbedPoint by remember(uiState.selectedRange) { mutableStateOf<ChartPoint?>(null) }
+
+    val startValue = uiState.chartSeries.firstOrNull()?.value ?: uiState.portfolioStats.totalValueDisplay
+    val displayAmount = scrubbedPoint?.value ?: uiState.portfolioStats.totalValueDisplay
+    val deltaAmount = if (scrubbedPoint != null) {
+        displayAmount - startValue
+    } else {
+        uiState.portfolioStats.periodChangeDisplay
+    }
+    val deltaPercent = if (scrubbedPoint != null && startValue > 0.0) {
+        (deltaAmount / startValue) * 100.0
+    } else {
+        uiState.portfolioStats.periodChangePercent
+    }
+    val isPositive = deltaAmount >= -0.004
+    val trendColor = if (isPositive) extended.positive else extended.negative
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // Minimal top header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Meridian",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = if (uiState.selectedRange.isEphemeralLive) {
+                            "Live quote · Ephemeral in-memory"
+                        } else {
+                            (if (isVaultEncrypted) "Encrypted SQLCipher vault" else "Daily close database") +
+                                " · ${currency.code}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isVaultEncrypted) {
+                        IconButton(onClick = onLockVaultNow) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "Lock encrypted vault",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    IconButton(onClick = onToggleHideBalances) {
+                        Icon(
+                            imageVector = if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = "Toggle balance visibility",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (uiState.isRefreshingLive) {
+                        Box(
+                            modifier = Modifier.size(40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = onRefreshLive) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Refresh live quotes",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Live USD -> Target Currency conversion switch & live FX rate
+        item {
+            CurrencyConversionBar(
+                targetCurrency = prefs.targetCurrency,
+                convertEnabled = prefs.convertToTargetCurrency,
+                targetRateFromUsd = uiState.targetCurrencyRateFromUsd,
+                fxLiveLoaded = uiState.fxLiveLoaded,
+                fxSource = uiState.fxSource,
+                onToggleConvert = onToggleConvertCurrency
+            )
+        }
+
+        // First-launch optional sample portfolio banner
+        item {
+            AnimatedVisibility(
+                visible = uiState.holdings.isEmpty() && !prefs.sampleBannerDismissed,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                SleekCard {
+                    Text(
+                        text = "Start with a clean slate or explore sample data",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Load a balanced sample portfolio (ETFs, stocks, crypto, cash, and treasuries) to preview historical charts and future forecasts. You can clear it anytime in Profile.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onLoadSample,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Load Sample")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismissSample()
+                                onNavigateToProfileAdd()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Add Asset")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Hero Net Worth + Interactive Chart Card
+        item {
+            SleekCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = scrubbedPoint?.label ?: "Total Assets",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (uiState.selectedRange == TimeRange.LIVE) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(extended.positive.copy(alpha = 0.12f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            PulsingStatusDot(color = extended.positive, modifier = Modifier.size(6.dp))
+                            Text(
+                                text = "LIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = extended.positive
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                AnimatedHeroBalance(
+                    amount = displayAmount,
+                    currency = currency,
+                    hidden = hidden
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val deltaText = "${
+                        Formatters.formatCurrency(deltaAmount, currency, hidden = hidden, signed = true)
+                    } (${Formatters.formatPercent(deltaPercent)})"
+
+                    Text(
+                        text = deltaText,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = trendColor
+                    )
+                    Text(
+                        text = scrubbedPoint?.let { "since start" } ?: uiState.selectedRange.label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                MeridianLineChart(
+                    points = uiState.chartSeries,
+                    lineColor = if (uiState.holdings.isEmpty()) MaterialTheme.colorScheme.primary else trendColor,
+                    height = 208.dp,
+                    showConfidenceBand = false,
+                    showLivePulse = uiState.selectedRange == TimeRange.LIVE,
+                    animationKey = uiState.selectedRange,
+                    onScrubPointChanged = { scrubbedPoint = it }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                PillSelectorRow(
+                    items = TimeRange.entries,
+                    selected = uiState.selectedRange,
+                    labelOf = { it.label },
+                    onSelected = onSelectTimeRange,
+                    highlightDotPredicate = { it == TimeRange.LIVE }
+                )
+            }
+        }
+
+        // Portfolio Statistics Bento Grid
+        item {
+            val stats = uiState.portfolioStats
+            val dailyColor = if (stats.dailyChangeDisplay >= -0.004) extended.positive else extended.negative
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricTile(
+                        label = "Today's Change",
+                        value = Formatters.formatCurrency(
+                            stats.dailyChangeDisplay,
+                            currency,
+                            hidden = hidden,
+                            signed = true
+                        ),
+                        subtext = Formatters.formatPercent(stats.dailyChangePercent),
+                        subtextColor = dailyColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Weighted Avg CAGR",
+                        value = Formatters.formatAnnualRate(stats.weightedExpectedCagr),
+                        subtext = "Projected / yr",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val top = stats.topPerformer
+                    MetricTile(
+                        label = "Top Mover",
+                        value = top?.holding?.symbol ?: "—",
+                        subtext = top?.let { Formatters.formatPercent(it.dayChangePercent) } ?: "No holdings",
+                        subtextColor = if ((top?.dayChangePercent ?: 0.0) >= 0.0) extended.positive else extended.negative,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Tracked Assets",
+                        value = "${stats.holdingCount}",
+                        subtext = if (prefs.lastEodSyncMarketDate.isNotBlank()) {
+                            "EOD ${prefs.lastEodSyncMarketDate}"
+                        } else {
+                            "Daily close sync"
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Allocation Breakdown Bar
+        if (uiState.portfolioStats.allocations.isNotEmpty()) {
+            item {
+                SleekCard {
+                    Text(
+                        text = "Asset Allocation",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    AllocationSegmentedBar(
+                        allocations = uiState.portfolioStats.allocations,
+                        currency = currency,
+                        hideBalances = hidden
+                    )
+                }
+            }
+        }
+
+        // Asset Breakdown Table
+        item {
+            SleekCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Holdings Breakdown",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Market Value",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Optional class filter row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChipText(
+                        label = "All",
+                        selected = uiState.selectedClassFilter == null,
+                        onClick = { onSelectClassFilter(null) }
+                    )
+                    AssetClass.entries.forEach { assetClass ->
+                        FilterChipText(
+                            label = assetClass.shortLabel,
+                            selected = uiState.selectedClassFilter == assetClass,
+                            onClick = { onSelectClassFilter(assetClass) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (uiState.filteredValuations.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = if (uiState.holdings.isEmpty()) {
+                                "No holdings added yet"
+                            } else {
+                                "No assets in this category"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (uiState.holdings.isEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onNavigateToProfileAdd,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Add in Profile")
+                            }
+                        }
+                    }
+                } else {
+                    // Table column labels
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ASSET",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1.35f)
+                        )
+                        Text(
+                            text = "PRICE / 24H",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.0f)
+                        )
+                        Text(
+                            text = "VALUE / WT",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.1f)
+                        )
+                    }
+
+                    HorizontalDivider(color = extended.cardBorder)
+
+                    uiState.filteredValuations.forEachIndexed { index, valuation ->
+                        AssetBreakdownRow(
+                            valuation = valuation,
+                            currency = currency,
+                            hidden = hidden
+                        )
+                        if (index < uiState.filteredValuations.lastIndex) {
+                            HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.6f))
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun FilterChipText(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+        )
+    }
+}
+
+@Composable
+private fun AssetBreakdownRow(
+    valuation: AssetValuation,
+    currency: CurrencyCode,
+    hidden: Boolean
+) {
+    val extended = LocalMeridianColors.current
+    val dayColor = if (valuation.dayChangePercent >= -0.004) extended.positive else extended.negative
+    val accentDot = extended.colorForClass(valuation.holding.assetClass)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Asset symbol & quantity
+        Row(
+            modifier = Modifier.weight(1.35f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(accentDot)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = valuation.holding.symbol,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${Formatters.formatQuantity(valuation.holding.quantity)} · ${valuation.holding.assetClass.shortLabel}",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Unit price & 24h change
+        Column(
+            modifier = Modifier.weight(1.0f),
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                text = Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = Formatters.formatPercent(valuation.dayChangePercent),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = dayColor,
+                maxLines = 1
+            )
+        }
+
+        // Total value & portfolio weight
+        Column(
+            modifier = Modifier.weight(1.1f),
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                text = Formatters.formatCompactCurrency(valuation.totalValueDisplay, currency, hidden = hidden),
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${String.format("%.1f", valuation.weightPercent)}%",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}

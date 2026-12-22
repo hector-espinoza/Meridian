@@ -1,0 +1,489 @@
+package com.meridian.finance.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.meridian.finance.domain.model.AssetForecastRow
+import com.meridian.finance.domain.model.ChartPoint
+import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.ForecastHorizon
+import com.meridian.finance.ui.MeridianUiState
+import com.meridian.finance.ui.components.AnimatedHeroBalance
+import com.meridian.finance.ui.components.MeridianLineChart
+import com.meridian.finance.ui.components.MetricTile
+import com.meridian.finance.ui.components.PillSelectorRow
+import com.meridian.finance.ui.components.CurrencyConversionBar
+import com.meridian.finance.ui.components.SleekCard
+import com.meridian.finance.ui.theme.LocalMeridianColors
+import com.meridian.finance.ui.util.Formatters
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+fun ForecastScreen(
+    uiState: MeridianUiState,
+    onSelectHorizon: (ForecastHorizon) -> Unit,
+    onToggleConvertCurrency: (Boolean) -> Unit,
+    onMonthlyContributionChanged: (Double) -> Unit,
+    onNavigateToProfileAdd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val extended = LocalMeridianColors.current
+    val prefs = uiState.preferences
+    val currency = uiState.activeCurrency
+    val hidden = prefs.hideBalances
+    val forecast = uiState.forecastSummary
+
+    var scrubbedPoint by remember(uiState.forecastHorizon, uiState.monthlyContributionDisplay) {
+        mutableStateOf<ChartPoint?>(null)
+    }
+
+    val displayedValue = scrubbedPoint?.value ?: forecast.projectedBaseDisplay
+    val displayedLow = scrubbedPoint?.lowBand ?: forecast.projectedConservativeDisplay
+    val displayedHigh = scrubbedPoint?.highBand ?: forecast.projectedOptimisticDisplay
+    val displayedGain = if (scrubbedPoint != null) {
+        displayedValue - forecast.currentTotalDisplay
+    } else {
+        forecast.totalProjectedGainDisplay
+    }
+    val displayedGainPct = if (scrubbedPoint != null && forecast.currentTotalDisplay > 0.0) {
+        (displayedGain / forecast.currentTotalDisplay) * 100.0
+    } else {
+        forecast.totalProjectedGainPercent
+    }
+    val isPositive = displayedGain >= -0.004
+    val accentColor = if (isPositive) MaterialTheme.colorScheme.primary else extended.negative
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // Header mirroring Dashboard
+        item {
+            Column {
+                Text(
+                    text = "Forecast",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "Compounded outlook from per-asset avg projections",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Live USD -> Target Currency conversion switch & live FX rate
+        item {
+            CurrencyConversionBar(
+                targetCurrency = prefs.targetCurrency,
+                convertEnabled = prefs.convertToTargetCurrency,
+                targetRateFromUsd = uiState.targetCurrencyRateFromUsd,
+                fxLiveLoaded = uiState.fxLiveLoaded,
+                fxSource = uiState.fxSource,
+                onToggleConvert = onToggleConvertCurrency
+            )
+        }
+
+        // Hero Projected Value + Confidence Band Chart Card
+        item {
+            SleekCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = scrubbedPoint?.label ?: "Projected Total · ${forecast.horizon.label}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${String.format(Locale.US, "%.2f", forecast.growthMultiple)}x",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                AnimatedHeroBalance(
+                    amount = displayedValue,
+                    currency = currency,
+                    hidden = hidden
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${
+                            Formatters.formatCompactCurrency(displayedGain, currency, hidden)
+                        } (${Formatters.formatPercent(displayedGainPct)})",
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor
+                    )
+                    Text(
+                        text = if (scrubbedPoint != null) "vs today" else "projected growth",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (forecast.series.size >= 2) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Range: ${
+                            Formatters.formatCompactCurrency(displayedLow, currency, hidden)
+                        } – ${
+                            Formatters.formatCompactCurrency(displayedHigh, currency, hidden)
+                        }",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                MeridianLineChart(
+                    points = forecast.series,
+                    lineColor = accentColor,
+                    height = 208.dp,
+                    showConfidenceBand = true,
+                    showLivePulse = false,
+                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}",
+                    onScrubPointChanged = { scrubbedPoint = it }
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                PillSelectorRow(
+                    items = ForecastHorizon.entries,
+                    selected = uiState.forecastHorizon,
+                    labelOf = { it.label },
+                    onSelected = onSelectHorizon
+                )
+            }
+        }
+
+        // Interactive Monthly Contribution Simulator
+        item {
+            SleekCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Monthly Contribution",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Allocated proportionally across holdings",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "${
+                            Formatters.formatCurrency(
+                                uiState.monthlyContributionDisplay,
+                                currency,
+                                hidden = hidden
+                            )
+                        }/mo",
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Slider(
+                    value = uiState.monthlyContributionDisplay.toFloat().coerceIn(0f, 5000f),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 100f).roundToInt() * 100).toDouble()
+                        onMonthlyContributionChanged(snapped)
+                    },
+                    valueRange = 0f..5000f,
+                    steps = 49
+                )
+            }
+        }
+
+        // Forecast Key Statistics Grid
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricTile(
+                        label = "Weighted Avg Rate",
+                        value = Formatters.formatAnnualRate(forecast.weightedCagr),
+                        subtext = "Portfolio CAGR",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Doubling Time",
+                        value = forecast.doublingYears?.let {
+                            String.format(Locale.US, "%.1f yrs", it)
+                        } ?: "—",
+                        subtext = "At current rate",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricTile(
+                        label = "Est. Yield in ${forecast.horizon.label}",
+                        value = Formatters.formatCompactCurrency(
+                            forecast.estimatedAnnualYieldAtHorizonDisplay,
+                            currency,
+                            hidden
+                        ),
+                        subtext = "Projected / year",
+                        subtextColor = extended.positive,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Conservative / High",
+                        value = Formatters.formatCompactCurrency(
+                            forecast.projectedConservativeDisplay,
+                            currency,
+                            hidden
+                        ),
+                        subtext = "Up to ${
+                            Formatters.formatCompactCurrency(
+                                forecast.projectedOptimisticDisplay,
+                                currency,
+                                hidden
+                            )
+                        }",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Projected Per-Asset Breakdown Table
+        item {
+            SleekCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Asset Projections",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "In ${forecast.horizon.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                if (forecast.assetRows.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Add assets to generate future projections",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onNavigateToProfileAdd,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Manage Holdings")
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = "ASSET / RATE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1.35f)
+                        )
+                        Text(
+                            text = "TODAY",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                        Text(
+                            text = "${forecast.horizon.label} / GAIN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                    }
+
+                    HorizontalDivider(color = extended.cardBorder)
+
+                    forecast.assetRows.forEachIndexed { index, row ->
+                        ForecastAssetRowItem(
+                            row = row,
+                            currency = currency,
+                            hidden = hidden
+                        )
+                        if (index < forecast.assetRows.lastIndex) {
+                            HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.6f))
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Text(
+                text = "Projections compound each asset's historical or custom annual rate for illustration only and do not guarantee future market performance.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+
+        item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun ForecastAssetRowItem(
+    row: AssetForecastRow,
+    currency: CurrencyCode,
+    hidden: Boolean
+) {
+    val extended = LocalMeridianColors.current
+    val gainColor = if (row.projectedGainPercent >= 0.0) extended.positive else extended.negative
+    val classColor = extended.colorForClass(row.assetClass)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1.35f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(classColor)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = row.symbol,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${Formatters.formatAnnualRate(row.annualRate)}/yr · ${
+                        String.format(Locale.US, "%.0f", row.futureWeightPercent)
+                    }% wt",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Text(
+            text = Formatters.formatCompactCurrency(row.currentValueDisplay, currency, hidden),
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.weight(0.95f)
+        )
+
+        Column(
+            modifier = Modifier.weight(1.15f),
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                text = Formatters.formatCompactCurrency(row.projectedValueDisplay, currency, hidden),
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            Text(
+                text = Formatters.formatPercent(row.projectedGainPercent),
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = gainColor,
+                maxLines = 1
+            )
+        }
+    }
+}

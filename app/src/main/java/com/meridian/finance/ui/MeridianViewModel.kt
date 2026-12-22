@@ -1,0 +1,580 @@
+package com.meridian.finance.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.meridian.finance.data.local.PreferencesRepository
+import com.meridian.finance.data.repository.EodSyncResult
+import com.meridian.finance.data.repository.PortfolioRepository
+import com.meridian.finance.domain.calculator.PortfolioCalculator
+import com.meridian.finance.domain.model.AccentPalette
+import com.meridian.finance.domain.model.AssetClass
+import com.meridian.finance.domain.model.AssetHolding
+import com.meridian.finance.domain.model.AssetLookupResult
+import com.meridian.finance.domain.model.AssetValuation
+import com.meridian.finance.domain.model.ChartPoint
+import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.ForecastHorizon
+import com.meridian.finance.domain.model.ForecastSummary
+import com.meridian.finance.domain.model.PortfolioStats
+import com.meridian.finance.domain.model.ThemeMode
+import com.meridian.finance.domain.model.TickerSuggestion
+import com.meridian.finance.domain.model.TimeRange
+import com.meridian.finance.domain.model.UserPreferences
+import com.meridian.finance.security.CipherInitResult
+import com.meridian.finance.security.UnlockOutcome
+import com.meridian.finance.security.VaultSessionManager
+import com.meridian.finance.security.VaultSessionState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.time.Instant
+import javax.crypto.Cipher
+
+data class MeridianUiState(
+    val preferences: UserPreferences = UserPreferences(),
+    val holdings: List<AssetHolding> = emptyList(),
+    val valuations: List<AssetValuation> = emptyList(),
+    val selectedRange: TimeRange = TimeRange.M1,
+    val selectedClassFilter: AssetClass? = null,
+    val chartSeries: List<ChartPoint> = emptyList(),
+    val portfolioStats: PortfolioStats = PortfolioStats(
+        totalValueDisplay = 0.0,
+        periodChangeDisplay = 0.0,
+        periodChangePercent = 0.0,
+        dailyChangeDisplay = 0.0,
+        dailyChangePercent = 0.0,
+        weightedExpectedCagr = 0.0,
+        topPerformer = null,
+        laggard = null,
+        allocations = emptyList(),
+        holdingCount = 0
+    ),
+    val forecastHorizon: ForecastHorizon = ForecastHorizon.Y5,
+    val monthlyContributionDisplay: Double = 0.0,
+    val forecastSummary: ForecastSummary = ForecastSummary(
+        horizon = ForecastHorizon.Y5,
+        currentTotalDisplay = 0.0,
+        projectedBaseDisplay = 0.0,
+        projectedConservativeDisplay = 0.0,
+        projectedOptimisticDisplay = 0.0,
+        totalProjectedGainDisplay = 0.0,
+        totalProjectedGainPercent = 0.0,
+        growthMultiple = 1.0,
+        weightedCagr = 0.0,
+        doublingYears = null,
+        estimatedAnnualYieldAtHorizonDisplay = 0.0,
+        monthlyContributionDisplay = 0.0,
+        series = emptyList(),
+        assetRows = emptyList()
+    ),
+    val fxRateFromUsd: Double = 1.0,
+    val targetCurrencyRateFromUsd: Double = CurrencyCode.MXN.fallbackRateFromUsd,
+    val fxLiveLoaded: Boolean = false,
+    val fxSource: String = "Cached",
+    val lastLiveRefreshEpochMs: Long = 0L,
+    val isRefreshingLive: Boolean = false,
+    val isSyncingEod: Boolean = false,
+    val statusMessage: String? = null
+) {
+    val activeCurrency: CurrencyCode
+        get() = preferences.activeCurrency
+
+    val filteredValuations: List<AssetValuation>
+        get() = selectedClassFilter?.let { filter ->
+            valuations.filter { it.holding.assetClass == filter }
+        } ?: valuations
+}
+
+data class AssetLookupUiState(
+    val isSearching: Boolean = false,
+    val isFetchingProjection: Boolean = false,
+    val suggestions: List<TickerSuggestion> = emptyList(),
+    val lastLookup: AssetLookupResult? = null,
+    val error: String? = null
+)
+
+private data class SelectionInputs(
+    val range: TimeRange,
+    val classFilter: AssetClass?,
+    val horizon: ForecastHorizon,
+    val monthlyContribution: Double
+)
+
+private data class ActivityFlags(
+    val isRefreshingLive: Boolean,
+    val isSyncingEod: Boolean,
+    val statusMessage: String?
+)
+
+class MeridianViewModel(
+    private val repository: PortfolioRepository,
+    private val preferencesRepository: PreferencesRepository,
+    private val vaultSessionManager: VaultSessionManager
+) : ViewModel() {
+
+    val vaultState: StateFlow<VaultSessionState> = vaultSessionManager.sessionState
+
+    private val selectedRange = MutableStateFlow(TimeRange.M1)
+    private val selectedClassFilter = MutableStateFlow<AssetClass?>(null)
+    private val forecastHorizon = MutableStateFlow(ForecastHorizon.Y5)
+    private val monthlyContribution = MutableStateFlow(0.0)
+
+    private val isRefreshingLive = MutableStateFlow(false)
+    private val isSyncingEod = MutableStateFlow(false)
+    private val statusMessage = MutableStateFlow<String?>(null)
+
+    private val _lookupState = MutableStateFlow(AssetLookupUiState())
+    val lookupState: StateFlow<AssetLookupUiState> = _lookupState.asStateFlow()
+
+    private var searchJob: Job? = null
+
+    private val selectionFlow = combine(
+        selectedRange,
+        selectedClassFilter,
+        forecastHorizon,
+        monthlyContribution
+    ) { range, filter, horizon, contrib ->
+        SelectionInputs(range, filter, horizon, contrib)
+    }
+
+    private val activityFlow = combine(
+        isRefreshingLive,
+        isSyncingEod,
+        statusMessage
+    ) { live, eod, msg ->
+        ActivityFlags(live, eod, msg)
+    }
+
+    private val fxMetaFlow = combine(
+        repository.liveStore.fxRatesFromUsd,
+        repository.liveStore.fxLiveLoaded,
+        repository.liveStore.fxSource
+    ) { fxMap, fxLive, fxSource ->
+        Triple(fxMap, fxLive, fxSource)
+    }
+
+    private val liveMarketFlow = combine(
+        repository.liveStore.liveQuotes,
+        repository.liveStore.intradaySeries,
+        fxMetaFlow,
+        repository.liveStore.lastLiveRefreshEpochMs
+    ) { quotes, intraday, fxMeta, lastLiveMs ->
+        LiveBundle(quotes, intraday, fxMeta.first, fxMeta.second, fxMeta.third, lastLiveMs)
+    }
+
+    val uiState: StateFlow<MeridianUiState> = combine(
+        preferencesRepository.preferences,
+        repository.holdings,
+        repository.eodSnapshotsBySymbol,
+        liveMarketFlow,
+        combine(selectionFlow, activityFlow) { sel, act -> Pair(sel, act) }
+    ) { prefs, holdings, eodMap, live, selAndAct ->
+        val (sel, act) = selAndAct
+        val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
+        val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
+        val now = Instant.now()
+
+        val valuations = PortfolioCalculator.buildValuations(
+            holdings = holdings,
+            liveQuotes = live.quotes,
+            fxRateFromUsd = activeFxRate
+        )
+        val series = PortfolioCalculator.buildHistoricalSeries(
+            holdings = holdings,
+            eodHistoryBySymbol = eodMap,
+            liveQuotes = live.quotes,
+            intradayBySymbol = live.intraday,
+            range = sel.range,
+            fxRateFromUsd = activeFxRate,
+            now = now
+        )
+        val stats = PortfolioCalculator.buildPortfolioStats(
+            valuations = valuations,
+            chartSeries = series
+        )
+        val forecast = PortfolioCalculator.buildForecast(
+            holdings = holdings,
+            liveQuotes = live.quotes,
+            fxRateFromUsd = activeFxRate,
+            horizon = sel.horizon,
+            monthlyContributionDisplay = sel.monthlyContribution,
+            now = now
+        )
+
+        MeridianUiState(
+            preferences = prefs,
+            holdings = holdings,
+            valuations = valuations,
+            selectedRange = sel.range,
+            selectedClassFilter = sel.classFilter,
+            chartSeries = series,
+            portfolioStats = stats,
+            forecastHorizon = sel.horizon,
+            monthlyContributionDisplay = sel.monthlyContribution,
+            forecastSummary = forecast,
+            fxRateFromUsd = activeFxRate,
+            targetCurrencyRateFromUsd = targetRate,
+            fxLiveLoaded = live.fxLive,
+            fxSource = live.fxSource,
+            lastLiveRefreshEpochMs = live.lastLiveMs,
+            isRefreshingLive = act.isRefreshingLive,
+            isSyncingEod = act.isSyncingEod,
+            statusMessage = act.statusMessage
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = MeridianUiState()
+    )
+
+    init {
+        // Every time the DB becomes active (initial launch OR unlocking an encrypted vault after
+        // 1 day or 30+ days away), refresh live RAM quotes and catch up any missed closed trading days.
+        viewModelScope.launch {
+            vaultSessionManager.activeDatabase.filterNotNull().collect {
+                refreshLiveQuotes()
+                val expectedClosed = PortfolioCalculator.lastCompletedMarketDay().toString()
+                if (uiState.value.preferences.lastEodSyncMarketDate != expectedClosed) {
+                    syncEodNow(silent = true, notifyOnMultiDayBackfill = true)
+                }
+            }
+        }
+        startLiveAutoRefreshLoop()
+    }
+
+    private fun startLiveAutoRefreshLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                val prefs = uiState.value.preferences
+                val intervalMs = (prefs.liveRefreshSeconds.coerceIn(15, 120)) * 1000L
+                delay(intervalMs)
+                if (
+                    !vaultState.value.isLocked &&
+                    uiState.value.preferences.liveAutoRefreshEnabled &&
+                    uiState.value.holdings.isNotEmpty()
+                ) {
+                    repository.refreshLiveMarketData()
+                }
+            }
+        }
+    }
+
+    fun selectTimeRange(range: TimeRange) {
+        selectedRange.value = range
+        if (range.isEphemeralLive) {
+            refreshLiveQuotes()
+        }
+    }
+
+    fun selectClassFilter(assetClass: AssetClass?) {
+        selectedClassFilter.value = assetClass
+    }
+
+    fun selectForecastHorizon(horizon: ForecastHorizon) {
+        forecastHorizon.value = horizon
+    }
+
+    fun setMonthlyContribution(amount: Double) {
+        monthlyContribution.value = amount.coerceIn(0.0, 10_000.0)
+    }
+
+    fun refreshLiveQuotes() {
+        if (isRefreshingLive.value || vaultState.value.isLocked) return
+        viewModelScope.launch {
+            isRefreshingLive.value = true
+            runCatching { repository.refreshLiveMarketData() }
+            isRefreshingLive.value = false
+        }
+    }
+
+    fun syncEodNow(silent: Boolean = false, notifyOnMultiDayBackfill: Boolean = false) {
+        if (isSyncingEod.value || vaultState.value.isLocked) return
+        viewModelScope.launch {
+            isSyncingEod.value = true
+            val result = runCatching {
+                repository.syncClosedMarketEodSnapshots(forceFullHistory = false)
+            }.getOrDefault(EodSyncResult(synced = false))
+            isSyncingEod.value = false
+            if (!silent) {
+                showStatus(
+                    if (result.synced) {
+                        if (result.missedCalendarDays >= 3L && result.newDailyRecordsSaved > 0) {
+                            "Caught up ${result.missedCalendarDays} days of closed-market EOD history"
+                        } else {
+                            "Closed-market EOD database updated"
+                        }
+                    } else {
+                        "Unable to reach market feed right now"
+                    }
+                )
+            } else if (notifyOnMultiDayBackfill && result.synced && result.missedCalendarDays >= 3L && result.newDailyRecordsSaved > 0) {
+                showStatus("Caught up ${result.missedCalendarDays} days of market closes")
+            }
+        }
+    }
+
+    fun loadSamplePortfolio() {
+        viewModelScope.launch {
+            isSyncingEod.value = true
+            repository.loadSamplePortfolio()
+            isSyncingEod.value = false
+            showStatus("Sample portfolio loaded")
+        }
+    }
+
+    fun dismissSampleBanner() {
+        viewModelScope.launch { preferencesRepository.setSampleBannerDismissed(true) }
+    }
+
+    fun saveHolding(holding: AssetHolding) {
+        viewModelScope.launch {
+            isSyncingEod.value = true
+            repository.addOrUpdateHolding(holding)
+            isSyncingEod.value = false
+            showStatus("Saved ${holding.symbol}")
+        }
+    }
+
+    fun deleteHolding(id: Long) {
+        viewModelScope.launch {
+            repository.deleteHolding(id)
+            showStatus("Asset removed")
+        }
+    }
+
+    fun clearAllHoldings() {
+        viewModelScope.launch {
+            repository.clearAllHoldings()
+            showStatus("All holdings cleared")
+        }
+    }
+
+    fun clearEodCache() {
+        viewModelScope.launch {
+            repository.clearEodCacheOnly()
+            showStatus("Local EOD cache cleared")
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { preferencesRepository.setThemeMode(mode) }
+    }
+
+    fun setAccentPalette(palette: AccentPalette) {
+        viewModelScope.launch { preferencesRepository.setAccentPalette(palette) }
+    }
+
+    fun setTargetCurrency(currency: CurrencyCode) {
+        viewModelScope.launch {
+            preferencesRepository.setTargetCurrency(currency)
+            refreshLiveQuotes()
+        }
+    }
+
+    fun setConvertToTargetCurrency(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setConvertToTargetCurrency(enabled)
+            if (enabled) refreshLiveQuotes()
+        }
+    }
+
+    fun setHideBalances(hide: Boolean) {
+        viewModelScope.launch { preferencesRepository.setHideBalances(hide) }
+    }
+
+    fun setLiveAutoRefresh(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setLiveAutoRefresh(enabled) }
+    }
+
+    fun setLiveRefreshSeconds(seconds: Int) {
+        viewModelScope.launch { preferencesRepository.setLiveRefreshSeconds(seconds) }
+    }
+
+    fun onTickerQueryChanged(query: String, assetClass: AssetClass) {
+        searchJob?.cancel()
+        if (!assetClass.isMarketTracked || query.trim().length < 1) {
+            _lookupState.value = _lookupState.value.copy(isSearching = false, suggestions = emptyList())
+            return
+        }
+        searchJob = viewModelScope.launch {
+            _lookupState.value = _lookupState.value.copy(isSearching = true, error = null)
+            delay(320L)
+            val results = repository.searchTickers(query)
+            _lookupState.value = _lookupState.value.copy(
+                isSearching = false,
+                suggestions = results
+            )
+        }
+    }
+
+    fun fetchProjectionForSymbol(symbol: String, assetClass: AssetClass, onResult: (AssetLookupResult) -> Unit) {
+        if (symbol.isBlank()) return
+        viewModelScope.launch {
+            _lookupState.value = _lookupState.value.copy(
+                isFetchingProjection = true,
+                suggestions = emptyList(),
+                error = null
+            )
+            val result = repository.lookupAssetAndProjection(symbol, assetClass)
+            _lookupState.value = _lookupState.value.copy(
+                isFetchingProjection = false,
+                lastLookup = result,
+                error = if (!result.isLiveQuery && assetClass.isMarketTracked) {
+                    "Offline or ticker not found — using benchmark rate"
+                } else {
+                    null
+                }
+            )
+            onResult(result)
+        }
+    }
+
+    fun resetLookupState() {
+        searchJob?.cancel()
+        _lookupState.value = AssetLookupUiState()
+    }
+
+    fun enableEncryptionWithPin(pin: CharArray, onComplete: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = vaultSessionManager.enableEncryptionWithPin(pin)
+            if (res.isSuccess) {
+                showStatus("SQLCipher AES-256 vault enabled")
+            } else {
+                showStatus(res.exceptionOrNull()?.message ?: "Failed to encrypt database")
+            }
+            onComplete(res)
+        }
+    }
+
+    fun unlockWithPin(pin: CharArray) {
+        viewModelScope.launch {
+            vaultSessionManager.unlockWithPin(pin)
+        }
+    }
+
+    fun prepareBiometricEnrollmentCipher(): CipherInitResult =
+        vaultSessionManager.prepareBiometricEnrollmentCipher()
+
+    fun completeBiometricEnrollment(cipher: Cipher) {
+        viewModelScope.launch {
+            val res = vaultSessionManager.completeBiometricEnrollment(cipher)
+            showStatus(
+                if (res.isSuccess) "Hardware fingerprint bound to vault DEK"
+                else res.exceptionOrNull()?.message ?: "Failed to bind fingerprint"
+            )
+        }
+    }
+
+    fun prepareBiometricUnlockCipher(onReady: (CipherInitResult) -> Unit) {
+        viewModelScope.launch {
+            onReady(vaultSessionManager.prepareBiometricUnlockCipher())
+        }
+    }
+
+    fun completeBiometricUnlock(cipher: Cipher) {
+        viewModelScope.launch {
+            val outcome = vaultSessionManager.completeBiometricUnlock(cipher)
+            if (outcome is UnlockOutcome.Failure) {
+                showStatus(outcome.message)
+            }
+        }
+    }
+
+    fun disableBiometric() {
+        viewModelScope.launch {
+            vaultSessionManager.disableBiometricSlot()
+            showStatus("Fingerprint slot removed from AndroidKeyStore")
+        }
+    }
+
+    fun verifyPinForAuthZ(pin: CharArray, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = vaultSessionManager.verifyPinForAuthZ(pin)
+            onResult(ok)
+        }
+    }
+
+    fun changeVaultPin(currentPin: CharArray, newPin: CharArray, onComplete: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val res = vaultSessionManager.changePin(currentPin, newPin)
+            if (res.isSuccess) {
+                showStatus("Vault PIN rotated (DEK re-wrapped)")
+            }
+            onComplete(res)
+        }
+    }
+
+    fun disableEncryption(onComplete: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = vaultSessionManager.disableEncryption()
+            if (res.isSuccess) {
+                showStatus("Database decrypted and vault disabled")
+            } else {
+                showStatus(res.exceptionOrNull()?.message ?: "Failed to decrypt database")
+            }
+            onComplete(res)
+        }
+    }
+
+    fun lockVaultNow() {
+        viewModelScope.launch {
+            vaultSessionManager.lockNow()
+        }
+    }
+
+    fun setScreenPrivacy(enabled: Boolean) {
+        viewModelScope.launch {
+            vaultSessionManager.setScreenPrivacy(enabled)
+        }
+    }
+
+    fun setAutoLockSeconds(seconds: Int) {
+        viewModelScope.launch {
+            vaultSessionManager.setAutoLockSeconds(seconds)
+        }
+    }
+
+    fun showNotice(message: String) {
+        showStatus(message)
+    }
+
+    fun clearStatusMessage() {
+        statusMessage.value = null
+    }
+
+    private fun showStatus(message: String) {
+        statusMessage.value = message
+    }
+
+    private data class LiveBundle(
+        val quotes: Map<String, com.meridian.finance.domain.model.LiveQuote>,
+        val intraday: Map<String, List<com.meridian.finance.domain.model.IntradayPoint>>,
+        val fxRates: Map<String, Double>,
+        val fxLive: Boolean,
+        val fxSource: String,
+        val lastLiveMs: Long
+    )
+
+    companion object {
+        fun factory(
+            repository: PortfolioRepository,
+            preferencesRepository: PreferencesRepository,
+            vaultSessionManager: VaultSessionManager
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MeridianViewModel(repository, preferencesRepository, vaultSessionManager) as T
+            }
+        }
+    }
+}
+

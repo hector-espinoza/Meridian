@@ -1,0 +1,170 @@
+package com.meridian.finance.security
+
+import java.security.SecureRandom
+import java.util.Arrays
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+data class WrappedPinSlot(
+    val saltBase64: String,
+    val iterations: Int,
+    val ivBase64: String,
+    val ciphertextBase64: String
+)
+
+data class WrappedBiometricSlot(
+    val ivBase64: String,
+    val ciphertextBase64: String
+)
+
+/**
+ * Pure JVM Envelope Encryption engine:
+ * - Random 256-bit DEK encrypts the SQLCipher Room database.
+ * - PIN slot derives a 256-bit KEK via PBKDF2WithHmacSHA256 (210,000 iterations + 128-bit salt)
+ *   and wraps the DEK with AES-256-GCM.
+ * - Biometric slot wraps the SAME DEK using a hardware-backed AndroidKeyStore Cipher unlocked
+ *   only via BiometricPrompt.CryptoObject.
+ *
+ * Neither the PIN, a PIN hash, nor the plaintext DEK is ever persisted to disk.
+ */
+object EnvelopeCryptoEngine {
+
+    const val DEK_BYTES = 32
+    const val SALT_BYTES = 16
+    const val GCM_IV_BYTES = 12
+    const val GCM_TAG_BITS = 128
+    const val DEFAULT_PBKDF2_ITERATIONS = 210_000
+
+    private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
+    private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+
+    private val secureRandom = SecureRandom()
+
+    fun generateRandomDek(): ByteArray {
+        val dek = ByteArray(DEK_BYTES)
+        secureRandom.nextBytes(dek)
+        return dek
+    }
+
+    fun generateSalt(): ByteArray {
+        val salt = ByteArray(SALT_BYTES)
+        secureRandom.nextBytes(salt)
+        return salt
+    }
+
+    fun deriveKekFromPin(
+        pin: CharArray,
+        salt: ByteArray,
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS
+    ): SecretKey {
+        val spec = PBEKeySpec(pin, salt, iterations, DEK_BYTES * 8)
+        return try {
+            val factory = SecretKeyFactory.getInstance(KDF_ALGORITHM)
+            val keyBytes = factory.generateSecret(spec).encoded
+            try {
+                SecretKeySpec(keyBytes, "AES")
+            } finally {
+                zeroize(keyBytes)
+            }
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    fun wrapDekWithPin(
+        dek: ByteArray,
+        pin: CharArray,
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS
+    ): WrappedPinSlot {
+        val salt = generateSalt()
+        val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+        val kek = deriveKekFromPin(pin, salt, iterations)
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val ciphertext = cipher.doFinal(dek)
+        return WrappedPinSlot(
+            saltBase64 = encodeBase64(salt),
+            iterations = iterations,
+            ivBase64 = encodeBase64(iv),
+            ciphertextBase64 = encodeBase64(ciphertext)
+        )
+    }
+
+    /**
+     * Unwraps the DEK from the PIN slot. Throws AEADBadTagException if the PIN is incorrect
+     * or if the stored slot ciphertext/IV has been tampered with.
+     */
+    fun unwrapDekWithPin(slot: WrappedPinSlot, pin: CharArray): ByteArray {
+        val salt = decodeBase64(slot.saltBase64)
+        val iv = decodeBase64(slot.ivBase64)
+        val ciphertext = decodeBase64(slot.ciphertextBase64)
+        val kek = deriveKekFromPin(pin, salt, slot.iterations)
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
+        return cipher.doFinal(ciphertext)
+    }
+
+    /**
+     * Wraps the DEK using an already-authenticated AndroidKeyStore Cipher from BiometricPrompt.CryptoObject.
+     */
+    fun wrapDekWithHardwareCipher(dek: ByteArray, encryptCipher: Cipher): WrappedBiometricSlot {
+        val iv = encryptCipher.iv
+        val ciphertext = encryptCipher.doFinal(dek)
+        return WrappedBiometricSlot(
+            ivBase64 = encodeBase64(iv),
+            ciphertextBase64 = encodeBase64(ciphertext)
+        )
+    }
+
+    /**
+     * Unwraps the DEK using an already-authenticated AndroidKeyStore Cipher from BiometricPrompt.CryptoObject.
+     */
+    fun unwrapDekWithHardwareCipher(slot: WrappedBiometricSlot, decryptCipher: Cipher): ByteArray {
+        val ciphertext = decodeBase64(slot.ciphertextBase64)
+        return decryptCipher.doFinal(ciphertext)
+    }
+
+    /**
+     * Converts raw 32-byte DEK into SQLCipher's exact hex-key literal format (`x'...'`)
+     * for PRAGMA key / ATTACH DATABASE migrations without losing entropy.
+     */
+    fun toSqlCipherHexKey(dek: ByteArray): String {
+        val sb = StringBuilder(dek.size * 2 + 3)
+        sb.append("x'")
+        for (b in dek) {
+            sb.append(String.format("%02x", b))
+        }
+        sb.append('\'')
+        return sb.toString()
+    }
+
+    /**
+     * Computes progressive anti-brute-force lockout duration in seconds after repeated wrong PINs.
+     */
+    fun computeLockoutSeconds(failedAttempts: Int): Long {
+        return when {
+            failedAttempts < 5 -> 0L
+            failedAttempts == 5 -> 30L
+            failedAttempts == 6 -> 60L
+            failedAttempts == 7 -> 120L
+            else -> 300L
+        }
+    }
+
+    fun zeroize(bytes: ByteArray?) {
+        if (bytes != null) Arrays.fill(bytes, 0.toByte())
+    }
+
+    fun zeroize(chars: CharArray?) {
+        if (chars != null) Arrays.fill(chars, '\u0000')
+    }
+
+    fun encodeBase64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    fun decodeBase64(value: String): ByteArray = Base64.getDecoder().decode(value)
+}
