@@ -1,5 +1,8 @@
 # Meridian — Android Personal Finance Tracker & Security Lab
 
+[![Android CI & Security Lint](https://github.com/hector-espinoza/Meridian/actions/workflows/android-ci.yml/badge.svg)](https://github.com/hector-espinoza/Meridian/actions/workflows/android-ci.yml)
+[![CodeQL SAST](https://github.com/hector-espinoza/Meridian/actions/workflows/codeql.yml/badge.svg)](https://github.com/hector-espinoza/Meridian/actions/workflows/codeql.yml)
+
 **Meridian** is a modern, native **Android** personal finance application built with **Kotlin** and **Jetpack Compose (Material 3)**. Beyond tracking portfolio performance and long-term forecasts, this project serves as a hands-on engineering lab for exploring and testing modern Android **data encryption, PIN-based key derivation, hardware-backed biometric AuthN/AuthZ, and privacy-first storage architectures**.
 
 ---
