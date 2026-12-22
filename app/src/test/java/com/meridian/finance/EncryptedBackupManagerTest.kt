@@ -1,0 +1,174 @@
+package com.meridian.finance
+
+import com.meridian.finance.domain.model.AccentPalette
+import com.meridian.finance.domain.model.AssetClass
+import com.meridian.finance.domain.model.AssetHolding
+import com.meridian.finance.domain.model.CryptoHalvingConfig
+import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.ThemeMode
+import com.meridian.finance.domain.model.UserPreferences
+import com.meridian.finance.security.EncryptedBackupManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+import java.time.LocalDate
+
+class EncryptedBackupManagerTest {
+
+    private fun sampleHoldings(): List<AssetHolding> = listOf(
+        AssetHolding(
+            id = 1L,
+            symbol = "AMZN",
+            name = "Amazon.com Inc.",
+            assetClass = AssetClass.STOCK_ETF,
+            quantity = 100.0,
+            projectedAnnualRate = 0.22,
+            rateSource = "5Y historical equity CAGR",
+            manualUnitPriceUsd = 215.0,
+            lastClosePriceUsd = 215.0,
+            lastCloseEpochDay = LocalDate.of(2026, 12, 21).toEpochDay(),
+            createdAtEpochMs = 100L,
+            isVesting = true,
+            vestingEpochDay = LocalDate.of(2027, 6, 15).toEpochDay(),
+            taxWithholdingPercent = 0.35
+        ),
+        AssetHolding(
+            id = 2L,
+            symbol = "BTC-USD",
+            name = "Bitcoin",
+            assetClass = AssetClass.CRYPTO,
+            quantity = 0.25,
+            projectedAnnualRate = 0.20,
+            rateSource = "Custom",
+            manualUnitPriceUsd = 95_000.0,
+            lastClosePriceUsd = 95_000.0,
+            lastCloseEpochDay = LocalDate.of(2026, 12, 21).toEpochDay(),
+            createdAtEpochMs = 200L
+        )
+    )
+
+    private fun samplePreferences(): UserPreferences = UserPreferences(
+        themeMode = ThemeMode.DARK,
+        accentPalette = AccentPalette.NORDIC_SAPPHIRE,
+        targetCurrency = CurrencyCode.EUR,
+        convertToTargetCurrency = true,
+        hideBalances = true,
+        includeVestingInDashboard = true,
+        includeVestingInForecast = true,
+        equityMeanReversionEnabled = false,
+        cryptoHalvingConfig = CryptoHalvingConfig(
+            enabled = true,
+            startYear = 2024,
+            startMonth = 4,
+            bullPeakMultiplier = 3.5,
+            peakHoldYears = 1.2,
+            drawdownPercent = 0.45,
+            floorHoldYears = 2.8
+        )
+    )
+
+    @Test
+    fun encryptAndDecrypt_roundTripPreservesHoldingsVestingAndSettings() {
+        val encryptPass = "Meridian-Vault-2026!".toCharArray()
+        val encrypted = EncryptedBackupManager.encryptBackup(
+            holdings = sampleHoldings(),
+            preferences = samplePreferences(),
+            passphrase = encryptPass,
+            nowEpochMs = 1_766_390_000_000L,
+            iterations = 20_000 // faster in unit test; production defaults to 210,000
+        )
+
+        // Passphrase array must be zeroized after encryption
+        assertTrue(encryptPass.all { it == '\u0000' })
+        // Plaintext symbols must not leak in encrypted file bytes
+        val rawText = String(encrypted, StandardCharsets.UTF_8)
+        assertFalse(rawText.contains("AMZN"))
+        assertFalse(rawText.contains("BTC-USD"))
+
+        val decryptPass = "Meridian-Vault-2026!".toCharArray()
+        val restored = EncryptedBackupManager.decryptBackup(encrypted, decryptPass)
+        assertTrue(decryptPass.all { it == '\u0000' })
+
+        assertEquals(2, restored.holdings.size)
+        val amzn = restored.holdings.first { it.symbol == "AMZN" }
+        assertTrue(amzn.isUnvestedEquity)
+        assertEquals(100.0, amzn.quantity, 0.001)
+        assertEquals(0.35, amzn.taxWithholdingPercent, 0.0001)
+        assertEquals(LocalDate.of(2027, 6, 15).toEpochDay(), amzn.vestingEpochDay)
+
+        assertEquals(AccentPalette.NORDIC_SAPPHIRE, restored.preferences.accentPalette)
+        assertEquals(CurrencyCode.EUR, restored.preferences.targetCurrency)
+        assertTrue(restored.preferences.includeVestingInDashboard)
+        assertFalse(restored.preferences.equityMeanReversionEnabled)
+        assertEquals(3.5, restored.preferences.cryptoHalvingConfig.bullPeakMultiplier, 0.001)
+        assertEquals(0.45, restored.preferences.cryptoHalvingConfig.drawdownPercent, 0.001)
+    }
+
+    @Test
+    fun decrypt_rejectsWrongPassphrase() {
+        val encrypted = EncryptedBackupManager.encryptBackup(
+            holdings = sampleHoldings(),
+            preferences = samplePreferences(),
+            passphrase = "Correct-Passphrase-99".toCharArray(),
+            iterations = 20_000
+        )
+        try {
+            EncryptedBackupManager.decryptBackup(encrypted, "Wrong-Passphrase-00".toCharArray())
+            fail("Expected SecurityException for wrong passphrase")
+        } catch (expected: SecurityException) {
+            assertTrue(expected.message!!.contains("passphrase", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun decrypt_rejectsTamperedCiphertext() {
+        val encrypted = EncryptedBackupManager.encryptBackup(
+            holdings = sampleHoldings(),
+            preferences = samplePreferences(),
+            passphrase = "Tamper-Check-Pass!".toCharArray(),
+            iterations = 20_000
+        )
+        val jsonText = String(encrypted, StandardCharsets.UTF_8)
+        val marker = "\"ciphertextBase64\": \""
+        val idx = jsonText.indexOf(marker) + marker.length
+        val flippedChar = if (jsonText[idx] == 'A') 'B' else 'A'
+        val tampered = (jsonText.substring(0, idx) + flippedChar + jsonText.substring(idx + 1))
+            .toByteArray(StandardCharsets.UTF_8)
+
+        try {
+            EncryptedBackupManager.decryptBackup(tampered, "Tamper-Check-Pass!".toCharArray())
+            fail("Expected SecurityException for tampered ciphertext")
+        } catch (_: SecurityException) {
+            // Expected GCM auth tag failure
+        } catch (_: IllegalArgumentException) {
+            // Also acceptable if base64 padding was invalidated
+        }
+    }
+
+    @Test
+    fun encrypt_rejectsShortPassphraseAndInvalidFiles() {
+        try {
+            EncryptedBackupManager.encryptBackup(
+                holdings = emptyList(),
+                preferences = UserPreferences(),
+                passphrase = "short".toCharArray()
+            )
+            fail("Expected IllegalArgumentException for short passphrase")
+        } catch (_: IllegalArgumentException) {
+            // Expected
+        }
+
+        try {
+            EncryptedBackupManager.decryptBackup(
+                encryptedBytes = "not-a-meridian-file".toByteArray(StandardCharsets.UTF_8),
+                passphrase = "ValidPassphrase123".toCharArray()
+            )
+            fail("Expected IllegalArgumentException for malformed file")
+        } catch (_: IllegalArgumentException) {
+            // Expected
+        }
+    }
+}

@@ -1,5 +1,8 @@
 package com.meridian.finance.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -69,15 +73,20 @@ import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ThemeMode
+import com.meridian.finance.security.EncryptedBackupManager
+import com.meridian.finance.security.EnvelopeCryptoEngine
 import com.meridian.finance.security.VaultSessionState
 import com.meridian.finance.ui.AssetLookupUiState
 import com.meridian.finance.ui.MeridianUiState
 import com.meridian.finance.ui.components.AuthZPinVerifyDialog
 import com.meridian.finance.ui.components.ChangeVaultPinDialog
 import com.meridian.finance.ui.components.CreateVaultPinDialog
+import com.meridian.finance.ui.components.ExportBackupPassphraseDialog
+import com.meridian.finance.ui.components.ImportBackupPassphraseDialog
 import com.meridian.finance.ui.components.SleekCard
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
+import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.Month
@@ -133,8 +142,12 @@ fun ProfileScreen(
     onLockVaultNow: () -> Unit,
     onScreenPrivacyChanged: (Boolean) -> Unit,
     onAutoLockSecondsChanged: (Int) -> Unit,
+    onCreateEncryptedBackup: (CharArray, (Result<ByteArray>) -> Unit) -> Unit,
+    onRestoreEncryptedBackup: (ByteArray, CharArray, Boolean, (Result<Int>) -> Unit) -> Unit,
+    onShowNotice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val extended = LocalMeridianColors.current
     val prefs = uiState.preferences
     val vaultCfg = vaultState.config
@@ -149,6 +162,63 @@ fun ProfileScreen(
     var changePinError by remember { mutableStateOf<String?>(null) }
     var authZAction by remember { mutableStateOf<String?>(null) } // "DISABLE_ENC" or "RESET_ALL"
     var authZError by remember { mutableStateOf<String?>(null) }
+
+    var showExportBackupDialog by remember { mutableStateOf(false) }
+    var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importBackupError by remember { mutableStateOf<String?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        val data = pendingExportBytes
+        pendingExportBytes = null
+        if (uri == null || data == null) {
+            EnvelopeCryptoEngine.zeroize(data)
+            return@rememberLauncherForActivityResult
+        }
+        val written = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(data)
+                out.flush()
+            } ?: error("Unable to open destination file")
+        }
+        EnvelopeCryptoEngine.zeroize(data)
+        if (written.isSuccess) {
+            onShowNotice("Encrypted .meridian backup saved")
+        } else {
+            onShowNotice(written.exceptionOrNull()?.message ?: "Failed to save backup file")
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val readResult = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > EncryptedBackupManager.MAX_BACKUP_BYTES) {
+                        error("Backup file exceeds the 5 MB limit")
+                    }
+                    buffer.write(chunk, 0, read)
+                }
+                buffer.toByteArray()
+            } ?: error("Unable to read selected file")
+        }
+        readResult.onSuccess { bytes ->
+            importBackupError = null
+            pendingImportBytes = bytes
+        }.onFailure { err ->
+            onShowNotice(err.message ?: "Unable to read backup file")
+        }
+    }
 
     LaunchedEffect(openAddSheetImmediately) {
         if (openAddSheetImmediately) {
@@ -959,6 +1029,28 @@ fun ProfileScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
+                        onClick = { showExportBackupDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Export Backup")
+                    }
+                    OutlinedButton(
+                        onClick = { importBackupLauncher.launch(arrayOf("*/*")) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Import Backup")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
                         onClick = onClearEodCache,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
@@ -993,7 +1085,7 @@ fun ProfileScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Meridian stores zero sensitive credentials: no brokerage logins, no bank connections, no account numbers, and Android cloud backup is disabled. Enabling Vault Encryption wraps a 256-bit SQLCipher DEK under both your PBKDF2 PIN and optional AndroidKeyStore hardware biometrics.",
+                    text = "Meridian stores zero sensitive credentials: no brokerage logins, no bank connections, no account numbers, and Android cloud backup is disabled. Enabling Vault Encryption wraps a 256-bit SQLCipher DEK under both your PBKDF2 PIN and optional AndroidKeyStore hardware biometrics. Use Export Backup to create an AES-256-GCM encrypted .meridian file for device migrations.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1154,6 +1246,47 @@ fun ProfileScreen(
                         }
                     } else {
                         authZError = "Incorrect PIN — authorization denied"
+                    }
+                }
+            }
+        )
+    }
+
+    if (showExportBackupDialog) {
+        ExportBackupPassphraseDialog(
+            onDismiss = { showExportBackupDialog = false },
+            onConfirmPassphrase = { passphrase ->
+                showExportBackupDialog = false
+                onCreateEncryptedBackup(passphrase) { res ->
+                    res.onSuccess { bytes ->
+                        pendingExportBytes = bytes
+                        val fileName = "meridian-backup-${LocalDate.now()}.meridian"
+                        exportBackupLauncher.launch(fileName)
+                    }.onFailure { err ->
+                        onShowNotice(err.message ?: "Failed to encrypt backup")
+                    }
+                }
+            }
+        )
+    }
+
+    pendingImportBytes?.let { encryptedBytes ->
+        ImportBackupPassphraseDialog(
+            errorMessage = importBackupError,
+            onDismiss = {
+                EnvelopeCryptoEngine.zeroize(pendingImportBytes)
+                pendingImportBytes = null
+                importBackupError = null
+            },
+            onConfirmImport = { passphrase, replaceExisting ->
+                onRestoreEncryptedBackup(encryptedBytes, passphrase, replaceExisting) { res ->
+                    if (res.isSuccess) {
+                        EnvelopeCryptoEngine.zeroize(pendingImportBytes)
+                        pendingImportBytes = null
+                        importBackupError = null
+                    } else {
+                        importBackupError = res.exceptionOrNull()?.message
+                            ?: "Incorrect passphrase or invalid backup file"
                     }
                 }
             }

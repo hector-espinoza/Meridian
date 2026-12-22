@@ -144,6 +144,29 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun restoreFromBackup(restored: UserPreferences) {
+        context.meridianDataStore.edit {
+            it[Keys.THEME_MODE] = restored.themeMode.name
+            it[Keys.ACCENT_PALETTE] = restored.accentPalette.name
+            val target = if (restored.targetCurrency == CurrencyCode.USD) CurrencyCode.MXN else restored.targetCurrency
+            it[Keys.TARGET_CURRENCY] = target.code
+            it[Keys.CONVERT_TO_TARGET_CURRENCY] = restored.convertToTargetCurrency
+            it[Keys.HIDE_BALANCES] = restored.hideBalances
+            it[Keys.INCLUDE_VESTING_DASHBOARD] = restored.includeVestingInDashboard
+            it[Keys.INCLUDE_VESTING_FORECAST] = restored.includeVestingInForecast
+            it[Keys.EQUITY_MEAN_REVERSION] = restored.equityMeanReversionEnabled
+            val cfg = restored.cryptoHalvingConfig
+            it[Keys.CRYPTO_HALVING_ENABLED] = cfg.enabled
+            it[Keys.CRYPTO_HALVING_START_YEAR] = cfg.startYear.coerceIn(2012, 2050)
+            it[Keys.CRYPTO_HALVING_START_MONTH] = cfg.startMonth.coerceIn(1, 12)
+            it[Keys.CRYPTO_HALVING_MULTIPLIER] = cfg.bullPeakMultiplier.coerceIn(1.1, 20.0)
+            it[Keys.CRYPTO_HALVING_PEAK_YEARS] = cfg.peakHoldYears.coerceIn(0.25, 5.0)
+            it[Keys.CRYPTO_HALVING_DRAWDOWN_PCT] = cfg.drawdownPercent.coerceIn(0.05, 0.95)
+            it[Keys.CRYPTO_HALVING_FLOOR_YEARS] = cfg.floorHoldYears.coerceIn(0.25, 8.0)
+            it[Keys.SAMPLE_BANNER_DISMISSED] = true
+        }
+    }
+
     suspend fun recordEodSync(timestampMs: Long, marketDateIso: String) {
         context.meridianDataStore.edit {
             it[Keys.LAST_EOD_SYNC_EPOCH_MS] = timestampMs

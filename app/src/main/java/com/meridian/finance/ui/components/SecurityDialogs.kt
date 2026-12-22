@@ -241,3 +241,141 @@ fun ChangeVaultPinDialog(
         }
     )
 }
+
+/**
+ * Prompts for a passphrase (min 8 chars + confirmation) to encrypt a portable `.meridian` backup.
+ */
+@Composable
+fun ExportBackupPassphraseDialog(
+    onDismiss: () -> Unit,
+    onConfirmPassphrase: (CharArray) -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Export Encrypted Backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Creates an AES-256-GCM encrypted .meridian file (PBKDF2 210k rounds) with your holdings, vesting grants, and projection rules so you can migrate phones or reinstall cleanly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it; error = null },
+                    label = { Text("Backup Passphrase (8+ chars)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = confirm,
+                    onValueChange = { confirm = it; error = null },
+                    label = { Text("Confirm Passphrase") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                error?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    when {
+                        passphrase.length < 8 -> error = "Passphrase must be at least 8 characters"
+                        passphrase != confirm -> error = "Passphrases do not match"
+                        else -> onConfirmPassphrase(passphrase.toCharArray())
+                    }
+                }
+            ) {
+                Text("Choose File & Export")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+/**
+ * Prompts for the backup passphrase and restore mode (Replace All vs Merge) when importing a `.meridian` file.
+ */
+@Composable
+fun ImportBackupPassphraseDialog(
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirmImport: (passphrase: CharArray, replaceExisting: Boolean) -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    var replaceExisting by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Restore Encrypted Backup") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enter the passphrase used when exporting this .meridian backup file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = passphrase,
+                    onValueChange = { passphrase = it },
+                    label = { Text("Backup Passphrase") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                TextButton(
+                    onClick = { replaceExisting = !replaceExisting }
+                ) {
+                    Text(
+                        text = if (replaceExisting) {
+                            "Mode: Replace current holdings (tap to switch to Merge)"
+                        } else {
+                            "Mode: Merge with current holdings (tap to switch to Replace)"
+                        },
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                errorMessage?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = passphrase.isNotEmpty(),
+                onClick = { onConfirmImport(passphrase.toCharArray(), replaceExisting) }
+            ) {
+                Text(if (replaceExisting) "Decrypt & Replace" else "Decrypt & Merge")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}

@@ -11,3 +11,7 @@
 -keepclassmembers class com.meridian.finance.data.remote.** {
     *** Companion;
 }
+-keep,includedescriptorclasses class com.meridian.finance.security.**$$serializer { *; }
+-keepclassmembers class com.meridian.finance.security.** {
+    *** Companion;
+}
