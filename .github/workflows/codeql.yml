@@ -53,3 +53,52 @@ jobs:
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:java-kotlin"
+          output: sarif-results
+
+      - name: Summarize CodeQL SARIF Findings
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, glob, os
+
+          sarif_files = sorted(glob.glob("sarif-results/*.sarif"))
+          findings = []
+          for path in sarif_files:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = json.load(f)
+              for run in data.get("runs", []):
+                  rules = {
+                      r.get("id"): r
+                      for r in run.get("tool", {}).get("driver", {}).get("rules", [])
+                  }
+                  for res in run.get("results", []):
+                      rule_id = res.get("ruleId", "unknown")
+                      level = res.get("level") or rules.get(rule_id, {}).get("defaultConfiguration", {}).get("level", "warning")
+                      msg = res.get("message", {}).get("text", "").replace("\n", " ")
+                      loc = (res.get("locations") or [{}])[0].get("physicalLocation", {})
+                      uri = loc.get("artifactLocation", {}).get("uri", "unknown")
+                      line = loc.get("region", {}).get("startLine", 0)
+                      findings.append((level, rule_id, uri, line, msg))
+
+          print(f"CodeQL SARIF summary: {len(findings)} finding(s) across {len(sarif_files)} SARIF file(s).")
+          summary_lines = [
+              "## CodeQL SAST Findings Summary (`security-extended`)",
+              "",
+              f"- **SARIF files analyzed:** {len(sarif_files)}",
+              f"- **Total findings:** **{len(findings)}**",
+              ""
+          ]
+          if findings:
+              summary_lines.append("| Level | Rule | Location | Message |")
+              summary_lines.append("| :--- | :--- | :--- | :--- |")
+              for level, rule_id, uri, line, msg in findings:
+                  print(f"  [{level}] {rule_id} @ {uri}:{line} — {msg}")
+                  summary_lines.append(f"| `{level}` | `{rule_id}` | `{uri}:{line}` | {msg} |")
+          else:
+              summary_lines.append("No CodeQL security findings detected.")
+
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as out:
+                  out.write("\n".join(summary_lines) + "\n")
+          PY

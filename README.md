@@ -29,7 +29,7 @@
 
 ## Security Capabilities Explored & Tested
 
-Meridian is designed around **zero sensitive credential storage** (no brokerage passwords, bank tokens, PII, or cloud backups) while letting users opt into full hardware-backed local encryption:
+Meridian is designed around **zero sensitive credential storage** (no brokerage passwords, bank tokens, PII, or cloud backups) while letting users opt into full hardware-backed local encryption. See [SECURITY.md](SECURITY.md) for the full threat model, in-scope guarantees, and private vulnerability reporting process.
 
 | Capability | Implementation in Meridian | Why / What It Tests |
 | :--- | :--- | :--- |
