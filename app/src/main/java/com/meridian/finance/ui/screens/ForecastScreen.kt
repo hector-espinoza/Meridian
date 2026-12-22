@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.meridian.finance.domain.calculator.PortfolioCalculator
 import com.meridian.finance.domain.model.AssetForecastRow
 import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.CurrencyCode
@@ -212,7 +213,7 @@ fun ForecastScreen(
                     height = 208.dp,
                     showConfidenceBand = true,
                     showLivePulse = false,
-                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.includeVestingInForecast}_${prefs.includeRealEstateInForecast}_${prefs.cryptoHalvingConfig}",
+                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.includeVestingInForecast}_${prefs.includeRealEstateInForecast}_${prefs.realEstateStabilizationEnabled}_${prefs.cryptoHalvingConfig}",
                     onScrubPointChanged = { scrubbedPoint = it }
                 )
 
@@ -384,33 +385,46 @@ fun ForecastScreen(
                             text = "ASSET / RATE",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1.35f)
+                            modifier = Modifier.weight(1.25f)
                         )
                         Text(
                             text = "TODAY",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(0.95f)
+                            modifier = Modifier.weight(1.0f)
                         )
                         Text(
                             text = "${forecast.horizon.label} / GAIN",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1.15f)
+                            modifier = Modifier.weight(1.25f)
                         )
                     }
 
                     HorizontalDivider(color = extended.cardBorder)
 
-                    forecast.assetRows.forEachIndexed { index, row ->
-                        ForecastAssetRowItem(
-                            row = row,
-                            currency = currency,
-                            hidden = hidden
-                        )
-                        if (index < forecast.assetRows.lastIndex) {
+                    val groupedRows = remember(forecast.assetRows) {
+                        PortfolioCalculator.groupForecastRowsForDisplay(forecast.assetRows)
+                    }
+
+                    groupedRows.forEachIndexed { index, group ->
+                        if (group.isGrouped) {
+                            ForecastVestingGroupItem(
+                                group = group,
+                                currency = currency,
+                                hidden = hidden
+                            )
+                        } else {
+                            val singleRow = group.primaryRow ?: group.vestingRows.first()
+                            ForecastAssetRowItem(
+                                row = singleRow,
+                                currency = currency,
+                                hidden = hidden
+                            )
+                        }
+                        if (index < groupedRows.lastIndex) {
                             HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.6f))
                         }
                     }
@@ -444,6 +458,225 @@ fun ForecastScreen(
 }
 
 @Composable
+private fun ForecastVestingGroupItem(
+    group: PortfolioCalculator.ForecastAssetGroup,
+    currency: CurrencyCode,
+    hidden: Boolean
+) {
+    val extended = LocalMeridianColors.current
+    val classColor = extended.colorForClass(group.assetClass)
+    val countLabel = if (group.primaryRow != null) {
+        "Vested + ${group.vestingRows.size} vesting"
+    } else {
+        "${group.vestingRows.size} vesting"
+    }
+    val combinedTodayText = if (group.totalCurrentDisplay <= 0.0) {
+        "Unvested"
+    } else {
+        Formatters.formatWholeCurrency(group.totalCurrentDisplay, currency, hidden)
+    }
+    val combinedProjText = Formatters.formatWholeCurrency(group.totalProjectedDisplay, currency, hidden)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp)
+    ) {
+        // Group header showing combined ticker totals
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1.25f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(classColor)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = group.symbol,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = countLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                    Text(
+                        text = "Combined · ${String.format(Locale.US, "%.0f", group.totalFutureWeightPercent)}% wt",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Text(
+                text = combinedTodayText,
+                style = if (combinedTodayText.length >= 12) {
+                    MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                } else {
+                    MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1.0f)
+            )
+
+            Column(
+                modifier = Modifier.weight(1.25f),
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(
+                    text = combinedProjText,
+                    style = if (combinedProjText.length >= 12) {
+                        MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                    } else {
+                        MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Total ${group.symbol}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Grouped rows: vested holding first (if present), then vesting tranches ordered by vesting date
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        ) {
+            val orderedRows = buildList {
+                group.primaryRow?.let { add(it) }
+                addAll(group.vestingRows)
+            }
+            orderedRows.forEachIndexed { idx, subRow ->
+                ForecastGroupedSubRowItem(
+                    row = subRow,
+                    currency = currency,
+                    hidden = hidden
+                )
+                if (idx < orderedRows.lastIndex) {
+                    HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.45f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ForecastGroupedSubRowItem(
+    row: AssetForecastRow,
+    currency: CurrencyCode,
+    hidden: Boolean
+) {
+    val extended = LocalMeridianColors.current
+    val gainColor = if (row.projectedGainPercent >= 0.0) extended.positive else extended.negative
+    val todayText = if (row.isVesting && row.currentValueDisplay <= 0.0) {
+        "Unvested"
+    } else {
+        Formatters.formatWholeCurrency(row.currentValueDisplay, currency, hidden)
+    }
+    val projText = Formatters.formatWholeCurrency(row.projectedValueDisplay, currency, hidden)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1.25f)) {
+            Text(
+                text = if (row.isVesting) {
+                    row.modelLabel.ifBlank { "Vesting tranche" }
+                } else {
+                    "Vested · ${row.modelLabel}"
+                },
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = if (row.isVesting) FontWeight.Medium else FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${Formatters.formatAnnualRate(row.annualRate)}/yr · ${
+                    String.format(Locale.US, "%.1f", row.futureWeightPercent)
+                }% wt",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Text(
+            text = todayText,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.0f)
+        )
+
+        Column(
+            modifier = Modifier.weight(1.25f),
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                text = projText,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = Formatters.formatPercent(row.projectedGainPercent),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = gainColor,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun ForecastAssetRowItem(
     row: AssetForecastRow,
     currency: CurrencyCode,
@@ -452,6 +685,12 @@ private fun ForecastAssetRowItem(
     val extended = LocalMeridianColors.current
     val gainColor = if (row.projectedGainPercent >= 0.0) extended.positive else extended.negative
     val classColor = extended.colorForClass(row.assetClass)
+    val todayText = if (row.isVesting && row.currentValueDisplay <= 0.0) {
+        "Unvested"
+    } else {
+        Formatters.formatWholeCurrency(row.currentValueDisplay, currency, hidden)
+    }
+    val projText = Formatters.formatWholeCurrency(row.projectedValueDisplay, currency, hidden)
 
     Row(
         modifier = Modifier
@@ -460,7 +699,7 @@ private fun ForecastAssetRowItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1.35f),
+            modifier = Modifier.weight(1.25f),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -510,28 +749,34 @@ private fun ForecastAssetRowItem(
         }
 
         Text(
-            text = if (row.isVesting && row.currentValueDisplay <= 0.0) {
-                "Unvested"
+            text = todayText,
+            style = if (todayText.length >= 12) {
+                MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
             } else {
-                Formatters.formatCompactCurrency(row.currentValueDisplay, currency, hidden)
+                MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
             },
-            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             maxLines = 1,
-            modifier = Modifier.weight(0.95f)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.0f)
         )
 
         Column(
-            modifier = Modifier.weight(1.15f),
+            modifier = Modifier.weight(1.25f),
             horizontalAlignment = Alignment.End
         ) {
             Text(
-                text = Formatters.formatCompactCurrency(row.projectedValueDisplay, currency, hidden),
-                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                text = projText,
+                style = if (projText.length >= 12) {
+                    MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                } else {
+                    MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+                },
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = Formatters.formatPercent(row.projectedGainPercent),

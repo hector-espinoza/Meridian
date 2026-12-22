@@ -78,8 +78,10 @@ class EncryptedBackupManagerTest {
         hideBalances = true,
         includeVestingInDashboard = true,
         includeVestingInForecast = true,
+        includeRealEstateInDashboard = false,
         includeRealEstateInForecast = false,
         equityMeanReversionEnabled = false,
+        realEstateStabilizationEnabled = false,
         cryptoHalvingConfig = CryptoHalvingConfig(
             enabled = true,
             startYear = 2024,
@@ -135,8 +137,10 @@ class EncryptedBackupManagerTest {
         assertEquals(AccentPalette.NORDIC_SAPPHIRE, restored.preferences.accentPalette)
         assertEquals(CurrencyCode.EUR, restored.preferences.targetCurrency)
         assertTrue(restored.preferences.includeVestingInDashboard)
+        assertFalse(restored.preferences.includeRealEstateInDashboard)
         assertFalse(restored.preferences.includeRealEstateInForecast)
         assertFalse(restored.preferences.equityMeanReversionEnabled)
+        assertFalse(restored.preferences.realEstateStabilizationEnabled)
         assertEquals(3.5, restored.preferences.cryptoHalvingConfig.bullPeakMultiplier, 0.001)
         assertEquals(0.45, restored.preferences.cryptoHalvingConfig.drawdownPercent, 0.001)
     }

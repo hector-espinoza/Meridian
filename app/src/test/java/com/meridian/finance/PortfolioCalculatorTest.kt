@@ -535,31 +535,49 @@ class PortfolioCalculatorTest {
             mortgageAnnualInterestRate = 0.06
         )
 
-        // Direct 10-year amortization check: property grows at 4.5%/yr & mortgage shrinks monthly
+        // Direct 10-year amortization check: property grows with stabilization ceiling & mortgage shrinks monthly
         val proj10Y = PortfolioCalculator.projectRealEstateEquity(
             marketValueToday = 450_000.0,
             mortgageBalanceToday = 270_000.0,
             annualAppreciationRate = 0.045,
             mortgageAnnualInterestRate = 0.06,
             monthlyMortgagePayment = 2_200.0,
-            months = 120
+            months = 120,
+            stabilizationEnabled = true,
+            stabilizationCapMultiple = PropertyCountry.US.stabilizationCapMultiple
         )
-        assertTrue(proj10Y.projectedPropertyValue > 690_000.0)
+        assertTrue(proj10Y.projectedPropertyValue > 600_000.0)
+        assertTrue(proj10Y.projectedPropertyValue < 690_000.0)
         assertTrue(proj10Y.remainingMortgage < 140_000.0)
         assertEquals(proj10Y.projectedPropertyValue - proj10Y.remainingMortgage, proj10Y.projectedEquity, 0.01)
 
-        // Over 30 years mortgage is fully paid off -> remainingMortgage == 0
+        // Uncapped mode matches pure exponential compounding
+        val proj10YUncapped = PortfolioCalculator.projectRealEstateEquity(
+            marketValueToday = 450_000.0,
+            mortgageBalanceToday = 270_000.0,
+            annualAppreciationRate = 0.045,
+            mortgageAnnualInterestRate = 0.06,
+            monthlyMortgagePayment = 2_200.0,
+            months = 120,
+            stabilizationEnabled = false
+        )
+        assertTrue(proj10YUncapped.projectedPropertyValue > 690_000.0)
+
+        // Over 30 years mortgage is fully paid off -> remainingMortgage == 0 and value stays below stabilization cap
         val proj30Y = PortfolioCalculator.projectRealEstateEquity(
             marketValueToday = 450_000.0,
             mortgageBalanceToday = 270_000.0,
             annualAppreciationRate = 0.045,
             mortgageAnnualInterestRate = 0.06,
             monthlyMortgagePayment = 2_200.0,
-            months = 360
+            months = 360,
+            stabilizationEnabled = true,
+            stabilizationCapMultiple = PropertyCountry.US.stabilizationCapMultiple
         )
         assertEquals(0.0, proj30Y.remainingMortgage, 0.01)
         assertNotNull(proj30Y.payoffMonth)
         assertEquals(proj30Y.projectedPropertyValue, proj30Y.projectedEquity, 0.01)
+        assertTrue(proj30Y.projectedPropertyValue < 450_000.0 * PropertyCountry.US.stabilizationCapMultiple)
 
         // Forecast toggle ON includes property equity; toggle OFF excludes it cleanly
         val holdings = sampleHoldings() + house
@@ -584,6 +602,148 @@ class PortfolioCalculatorTest {
         assertTrue(included.assetRows.any { it.symbol == "RE-HOME" })
         assertFalse(excluded.assetRows.any { it.symbol == "RE-HOME" })
         assertTrue(included.projectedBaseDisplay > excluded.projectedBaseDisplay + 400_000.0)
+    }
+
+    @Test
+    fun realEstate_dashboardIncludeToggleFiltersValuationsAndHistory() {
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        val house = AssetHolding(
+            id = 25L,
+            symbol = "RE-US",
+            name = "Home",
+            assetClass = AssetClass.REAL_ESTATE,
+            quantity = 1.0,
+            projectedAnnualRate = 0.045,
+            rateSource = PropertyCountry.US.appreciationSource,
+            manualUnitPriceUsd = 400_000.0,
+            lastClosePriceUsd = 400_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 1L,
+            propertyCountry = PropertyCountry.US,
+            isMortgaged = false
+        )
+        val holdings = sampleHoldings() + house
+
+        val withRe = PortfolioCalculator.buildValuations(
+            holdings = holdings,
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            includeVesting = false,
+            includeRealEstate = true
+        )
+        val withoutRe = PortfolioCalculator.buildValuations(
+            holdings = holdings,
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            includeVesting = false,
+            includeRealEstate = false
+        )
+        assertTrue(withRe.any { it.holding.isRealEstate })
+        assertFalse(withoutRe.any { it.holding.isRealEstate })
+        assertEquals(400_000.0, withRe.sumOf { it.totalValueUsd } - withoutRe.sumOf { it.totalValueUsd }, 0.01)
+
+        val seriesWithoutRe = PortfolioCalculator.buildHistoricalSeries(
+            holdings = holdings,
+            eodHistoryBySymbol = emptyMap(),
+            liveQuotes = emptyMap(),
+            intradayBySymbol = emptyMap(),
+            range = TimeRange.Y1,
+            fxRateFromUsd = 1.0,
+            now = now,
+            includeVesting = false,
+            includeRealEstate = false
+        )
+        val stats = PortfolioCalculator.buildPortfolioStats(
+            valuations = withoutRe,
+            chartSeries = seriesWithoutRe,
+            excludedVestingCount = 0,
+            excludedRealEstateCount = 1
+        )
+        assertEquals(1, stats.excludedRealEstateCount)
+        assertTrue(seriesWithoutRe.last().value < 200_000.0)
+    }
+
+    @Test
+    fun realEstate_stabilizationCeilingBoundsLongRunGrowthEvenAtAggressiveRates() {
+        val baseValue = 500_000.0
+        val usCap = PropertyCountry.US.stabilizationCapMultiple // 2.25x = $1,125,000
+        val mxCap = PropertyCountry.MX.stabilizationCapMultiple // 2.75x = $1,375,000
+
+        // Year 1 matches initial rate closely
+        val usY1 = PortfolioCalculator.projectRealEstateValue(baseValue, 0.045, 1.0, true, usCap)
+        assertEquals(baseValue * 1.0442, usY1, 1_500.0)
+
+        // 30-year aggressive 12%/yr rate stays strictly below structural ceiling instead of exploding 30x
+        val usY30Hot = PortfolioCalculator.projectRealEstateValue(baseValue, 0.12, 30.0, true, usCap)
+        assertTrue("Stabilized 30Y value must stay below 2.25x ceiling", usY30Hot < baseValue * usCap)
+        assertTrue("Stabilized 30Y value should still show meaningful growth", usY30Hot > baseValue * 2.0)
+
+        // Marginal rate decreases monotonically with time
+        val r1 = PortfolioCalculator.effectiveRealEstateMarginalRate(0.065, 1.0, true, mxCap)
+        val r10 = PortfolioCalculator.effectiveRealEstateMarginalRate(0.065, 10.0, true, mxCap)
+        val r30 = PortfolioCalculator.effectiveRealEstateMarginalRate(0.065, 30.0, true, mxCap)
+        assertTrue(r1 > r10 && r10 > r30 && r30 > 0.0)
+    }
+
+    @Test
+    fun vestingGrouping_groupsSameTickerTogetherOrderedByVestingDate() {
+        val dLate = LocalDate.of(2028, 11, 15).toEpochDay()
+        val dEarly = LocalDate.of(2027, 3, 15).toEpochDay()
+        val dMid = LocalDate.of(2027, 9, 15).toEpochDay()
+
+        val amznVested = AssetHolding(
+            id = 1L, symbol = "AMZN", name = "Amazon", assetClass = AssetClass.STOCK_ETF,
+            quantity = 20.0, projectedAnnualRate = 0.16, rateSource = "Live",
+            manualUnitPriceUsd = 200.0, lastClosePriceUsd = 200.0, lastCloseEpochDay = 0L, createdAtEpochMs = 1L
+        )
+        val btc = AssetHolding(
+            id = 2L, symbol = "BTC-USD", name = "Bitcoin", assetClass = AssetClass.CRYPTO,
+            quantity = 0.5, projectedAnnualRate = 0.22, rateSource = "Live",
+            manualUnitPriceUsd = 90_000.0, lastClosePriceUsd = 90_000.0, lastCloseEpochDay = 0L, createdAtEpochMs = 2L
+        )
+        val amznVestLate = amznVested.copy(id = 3L, quantity = 30.0, isVesting = true, vestingEpochDay = dLate)
+        val amznVestEarly = amznVested.copy(id = 4L, quantity = 10.0, isVesting = true, vestingEpochDay = dEarly)
+        val amznVestMid = amznVested.copy(id = 5L, quantity = 15.0, isVesting = true, vestingEpochDay = dMid)
+
+        // Profile grouping: AMZN vested + 3 tranches grouped together, ordered early -> mid -> late
+        val profileGroups = PortfolioCalculator.groupHoldingsForDisplay(
+            listOf(amznVested, btc, amznVestLate, amznVestEarly, amznVestMid)
+        )
+        assertEquals(2, profileGroups.size)
+        val amznGroup = profileGroups.first { it.symbol == "AMZN" }
+        assertTrue(amznGroup.isVestingGroup)
+        assertEquals(1L, amznGroup.primaryHolding?.id)
+        assertEquals(listOf(dEarly, dMid, dLate), amznGroup.vestingTranches.map { it.vestingEpochDay })
+
+        // Forecast grouping: AMZN vested + 3 tranches grouped together, ordered early -> mid -> late
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        val forecast = PortfolioCalculator.buildForecast(
+            holdings = listOf(amznVested, btc, amznVestLate, amznVestEarly, amznVestMid),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y5,
+            now = now,
+            includeVestingInForecast = true
+        )
+        val forecastGroups = PortfolioCalculator.groupForecastRowsForDisplay(forecast.assetRows)
+        assertEquals(2, forecastGroups.size)
+        val fcAmzn = forecastGroups.first { it.symbol == "AMZN" }
+        assertTrue(fcAmzn.isGrouped)
+        assertEquals(1L, fcAmzn.primaryRow?.holdingId)
+        assertEquals(listOf(dEarly, dMid, dLate), fcAmzn.vestingRows.map { it.vestingEpochDay })
+    }
+
+    @Test
+    fun formatters_consistentFullCurrencyWithoutMixedKAbbreviation() {
+        val amznFormatted = com.meridian.finance.ui.util.Formatters.formatCurrency(85_663.44, com.meridian.finance.domain.model.CurrencyCode.MXN)
+        val tbillFormatted = com.meridian.finance.ui.util.Formatters.formatCurrency(159_760.00, com.meridian.finance.domain.model.CurrencyCode.MXN)
+        assertEquals("MX$85,663.44", amznFormatted)
+        assertEquals("MX$159,760.00", tbillFormatted)
+        assertFalse(tbillFormatted.contains("K"))
+
+        val tbillWhole = com.meridian.finance.ui.util.Formatters.formatWholeCurrency(159_760.00, com.meridian.finance.domain.model.CurrencyCode.MXN)
+        assertEquals("MX$159,760", tbillWhole)
+        assertFalse(tbillWhole.contains("K"))
     }
 
     @Test

@@ -41,8 +41,10 @@ class PreferencesRepository(private val context: Context) {
 
         val INCLUDE_VESTING_DASHBOARD = booleanPreferencesKey("include_vesting_dashboard")
         val INCLUDE_VESTING_FORECAST = booleanPreferencesKey("include_vesting_forecast")
+        val INCLUDE_REAL_ESTATE_DASHBOARD = booleanPreferencesKey("include_real_estate_dashboard")
         val INCLUDE_REAL_ESTATE_FORECAST = booleanPreferencesKey("include_real_estate_forecast")
         val EQUITY_MEAN_REVERSION = booleanPreferencesKey("equity_mean_reversion")
+        val REAL_ESTATE_STABILIZATION = booleanPreferencesKey("real_estate_stabilization")
 
         val CRYPTO_HALVING_ENABLED = booleanPreferencesKey("crypto_halving_enabled")
         val CRYPTO_HALVING_START_YEAR = intPreferencesKey("crypto_halving_start_year")
@@ -83,8 +85,10 @@ class PreferencesRepository(private val context: Context) {
             lastEodSyncMarketDate = prefs[Keys.LAST_EOD_SYNC_MARKET_DATE] ?: "",
             includeVestingInDashboard = prefs[Keys.INCLUDE_VESTING_DASHBOARD] ?: false,
             includeVestingInForecast = prefs[Keys.INCLUDE_VESTING_FORECAST] ?: true,
+            includeRealEstateInDashboard = prefs[Keys.INCLUDE_REAL_ESTATE_DASHBOARD] ?: true,
             includeRealEstateInForecast = prefs[Keys.INCLUDE_REAL_ESTATE_FORECAST] ?: true,
             equityMeanReversionEnabled = prefs[Keys.EQUITY_MEAN_REVERSION] ?: true,
+            realEstateStabilizationEnabled = prefs[Keys.REAL_ESTATE_STABILIZATION] ?: true,
             cryptoHalvingConfig = halving
         )
     }
@@ -130,12 +134,20 @@ class PreferencesRepository(private val context: Context) {
         context.meridianDataStore.edit { it[Keys.INCLUDE_VESTING_FORECAST] = include }
     }
 
+    suspend fun setIncludeRealEstateInDashboard(include: Boolean) {
+        context.meridianDataStore.edit { it[Keys.INCLUDE_REAL_ESTATE_DASHBOARD] = include }
+    }
+
     suspend fun setIncludeRealEstateInForecast(include: Boolean) {
         context.meridianDataStore.edit { it[Keys.INCLUDE_REAL_ESTATE_FORECAST] = include }
     }
 
     suspend fun setEquityMeanReversionEnabled(enabled: Boolean) {
         context.meridianDataStore.edit { it[Keys.EQUITY_MEAN_REVERSION] = enabled }
+    }
+
+    suspend fun setRealEstateStabilizationEnabled(enabled: Boolean) {
+        context.meridianDataStore.edit { it[Keys.REAL_ESTATE_STABILIZATION] = enabled }
     }
 
     suspend fun setCryptoHalvingConfig(config: CryptoHalvingConfig) {
@@ -160,8 +172,10 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.HIDE_BALANCES] = restored.hideBalances
             it[Keys.INCLUDE_VESTING_DASHBOARD] = restored.includeVestingInDashboard
             it[Keys.INCLUDE_VESTING_FORECAST] = restored.includeVestingInForecast
+            it[Keys.INCLUDE_REAL_ESTATE_DASHBOARD] = restored.includeRealEstateInDashboard
             it[Keys.INCLUDE_REAL_ESTATE_FORECAST] = restored.includeRealEstateInForecast
             it[Keys.EQUITY_MEAN_REVERSION] = restored.equityMeanReversionEnabled
+            it[Keys.REAL_ESTATE_STABILIZATION] = restored.realEstateStabilizationEnabled
             val cfg = restored.cryptoHalvingConfig
             it[Keys.CRYPTO_HALVING_ENABLED] = cfg.enabled
             it[Keys.CRYPTO_HALVING_START_YEAR] = cfg.startYear.coerceIn(2012, 2050)

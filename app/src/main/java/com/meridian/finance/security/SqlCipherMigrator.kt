@@ -23,6 +23,26 @@ import java.io.File
  */
 object SqlCipherMigrator {
 
+    /**
+     * Critical for SQLCipher `ATTACH DATABASE`: SQLite propagates the primary connection's open
+     * flags to attached databases. Opening with `OPEN_READWRITE` alone (without
+     * `CREATE_IF_NECESSARY`) causes `ATTACH DATABASE '<new_tmp_file>'` to fail with
+     * `SQLITE_CANTOPEN (code 14)` because the destination temp file does not exist yet.
+     */
+    internal const val MIGRATION_OPEN_FLAGS: Int =
+        SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY
+
+    internal const val EXPORT_ENCRYPTED_SQL: String = "SELECT sqlcipher_export('encrypted')"
+    internal const val DETACH_ENCRYPTED_SQL: String = "DETACH DATABASE encrypted"
+    internal const val EXPORT_PLAINTEXT_SQL: String = "SELECT sqlcipher_export('plaintext')"
+    internal const val DETACH_PLAINTEXT_SQL: String = "DETACH DATABASE plaintext"
+
+    internal fun buildAttachEncryptedSql(targetPath: String, passphrase: String): String =
+        "ATTACH DATABASE '${escapeSqlString(targetPath)}' AS encrypted KEY '${escapeSqlString(passphrase)}'"
+
+    internal fun buildAttachPlaintextSql(targetPath: String): String =
+        "ATTACH DATABASE '${escapeSqlString(targetPath)}' AS plaintext KEY ''"
+
     suspend fun migratePlaintextToEncrypted(
         context: Context,
         dek: ByteArray,
@@ -32,35 +52,35 @@ object SqlCipherMigrator {
         val dbFile = context.getDatabasePath(dbName)
         if (!dbFile.exists()) return@withContext
 
+        dbFile.parentFile?.mkdirs()
         val tempEncrypted = File(dbFile.parentFile, "$dbName.enc.tmp")
         deleteDbAndSidecars(tempEncrypted)
 
         val passphrase = EnvelopeCryptoEngine.toSqlCipherPassphrase(dek)
         val keyBytes = EnvelopeCryptoEngine.toSqlCipherKeyBytes(dek)
-        val escapedPath = escapeSqlString(tempEncrypted.absolutePath)
-        val escapedKey = escapeSqlString(passphrase)
 
         val userVersion: Int
         val plainDb = SQLiteDatabase.openDatabase(
             dbFile.absolutePath,
             ByteArray(0),
             null,
-            SQLiteDatabase.OPEN_READWRITE,
+            MIGRATION_OPEN_FLAGS,
             null
         )
         try {
             checkpointWal(plainDb)
             plainDb.disableWriteAheadLogging()
+            setJournalModeDelete(plainDb)
             userVersion = plainDb.version
-            plainDb.execSQL("ATTACH DATABASE '$escapedPath' AS encrypted KEY '$escapedKey'")
+            plainDb.execSQL(buildAttachEncryptedSql(tempEncrypted.absolutePath, passphrase))
             try {
-                plainDb.rawQuery("SELECT sqlcipher_export('encrypted')", null).use { cursor ->
+                plainDb.rawQuery(EXPORT_ENCRYPTED_SQL, null).use { cursor ->
                     while (cursor.moveToNext()) {
                         // Step export statement to completion
                     }
                 }
             } finally {
-                runCatching { plainDb.execSQL("DETACH DATABASE encrypted") }
+                runCatching { plainDb.execSQL(DETACH_ENCRYPTED_SQL) }
             }
         } catch (t: Throwable) {
             deleteDbAndSidecars(tempEncrypted)
@@ -74,15 +94,21 @@ object SqlCipherMigrator {
         // and stamp Room's user_version before swapping over the live file.
         val verifyKey = keyBytes.copyOf()
         try {
+            check(tempEncrypted.exists() && tempEncrypted.length() > 0L) {
+                "Encrypted database export produced an empty file"
+            }
             val verifyDb = SQLiteDatabase.openDatabase(
                 tempEncrypted.absolutePath,
                 verifyKey,
                 null,
-                SQLiteDatabase.OPEN_READWRITE,
+                MIGRATION_OPEN_FLAGS,
                 null
             )
             try {
                 verifyDb.version = userVersion
+                check(verifyDb.version == userVersion) {
+                    "Encrypted database version mismatch after migration"
+                }
                 verifyDb.rawQuery(
                     "SELECT count(*) FROM sqlite_master WHERE type='table'",
                     null
@@ -114,10 +140,10 @@ object SqlCipherMigrator {
         val dbFile = context.getDatabasePath(dbName)
         if (!dbFile.exists()) return@withContext
 
+        dbFile.parentFile?.mkdirs()
         val tempPlain = File(dbFile.parentFile, "$dbName.plain.tmp")
         deleteDbAndSidecars(tempPlain)
 
-        val escapedPath = escapeSqlString(tempPlain.absolutePath)
         val keyBytes = EnvelopeCryptoEngine.toSqlCipherKeyBytes(dek)
         val openKeyCopy = keyBytes.copyOf()
         val userVersion: Int
@@ -127,7 +153,7 @@ object SqlCipherMigrator {
                 dbFile.absolutePath,
                 openKeyCopy,
                 null,
-                SQLiteDatabase.OPEN_READWRITE,
+                MIGRATION_OPEN_FLAGS,
                 null
             )
         } catch (t: Throwable) {
@@ -138,16 +164,17 @@ object SqlCipherMigrator {
         try {
             checkpointWal(encryptedDb)
             encryptedDb.disableWriteAheadLogging()
+            setJournalModeDelete(encryptedDb)
             userVersion = encryptedDb.version
-            encryptedDb.execSQL("ATTACH DATABASE '$escapedPath' AS plaintext KEY ''")
+            encryptedDb.execSQL(buildAttachPlaintextSql(tempPlain.absolutePath))
             try {
-                encryptedDb.rawQuery("SELECT sqlcipher_export('plaintext')", null).use { cursor ->
+                encryptedDb.rawQuery(EXPORT_PLAINTEXT_SQL, null).use { cursor ->
                     while (cursor.moveToNext()) {
                         // Step export statement to completion
                     }
                 }
             } finally {
-                runCatching { encryptedDb.execSQL("DETACH DATABASE plaintext") }
+                runCatching { encryptedDb.execSQL(DETACH_PLAINTEXT_SQL) }
             }
         } catch (t: Throwable) {
             deleteDbAndSidecars(tempPlain)
@@ -159,15 +186,21 @@ object SqlCipherMigrator {
         }
 
         try {
+            check(tempPlain.exists() && tempPlain.length() > 0L) {
+                "Plaintext database export produced an empty file"
+            }
             val verifyPlain = SQLiteDatabase.openDatabase(
                 tempPlain.absolutePath,
                 ByteArray(0),
                 null,
-                SQLiteDatabase.OPEN_READWRITE,
+                MIGRATION_OPEN_FLAGS,
                 null
             )
             try {
                 verifyPlain.version = userVersion
+                check(verifyPlain.version == userVersion) {
+                    "Plaintext database version mismatch after migration"
+                }
                 verifyPlain.rawQuery(
                     "SELECT count(*) FROM sqlite_master WHERE type='table'",
                     null
@@ -194,6 +227,16 @@ object SqlCipherMigrator {
             db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
                 if (cursor.moveToFirst()) {
                     cursor.getInt(0)
+                }
+            }
+        }
+    }
+
+    private fun setJournalModeDelete(db: SQLiteDatabase) {
+        runCatching {
+            db.rawQuery("PRAGMA journal_mode=DELETE", null).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)
                 }
             }
         }
