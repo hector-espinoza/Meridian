@@ -77,6 +77,26 @@ class PortfolioRepository(
         return savedId
     }
 
+    /**
+     * Checks all unvested equity grants against [today]. Any grant whose vesting date has arrived
+     * deducts its configured tax withholding (default 35%) and merges net shares into an existing
+     * vested holding of the same symbol (or converts in-place to vested if none exists).
+     */
+    suspend fun processMaturedVestingEquity(today: LocalDate = LocalDate.now()): List<String> {
+        val dao = currentDao() ?: return emptyList()
+        val current = dao.getAssetsOnce().map { it.toDomain() }
+        val plan = PortfolioCalculator.buildAutoVestingPlan(current, today)
+        if (!plan.hasChanges) return emptyList()
+
+        for (updated in plan.updatedHoldings) {
+            dao.updateAsset(AssetEntity.fromDomain(updated))
+        }
+        for (id in plan.deletedIds) {
+            dao.deleteAssetById(id)
+        }
+        return plan.summaryMessages
+    }
+
     suspend fun deleteHolding(id: Long) {
         currentDao()?.deleteAssetById(id)
     }

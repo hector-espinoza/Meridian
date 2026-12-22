@@ -95,6 +95,22 @@ enum class CurrencyCode(
     }
 }
 
+data class CryptoHalvingConfig(
+    val enabled: Boolean = true,
+    val startYear: Int = 2024,
+    val startMonth: Int = 4,
+    val bullPeakMultiplier: Double = 3.0,
+    val peakHoldYears: Double = 1.0,
+    val drawdownPercent: Double = 0.50,
+    val floorHoldYears: Double = 3.0
+) {
+    val cycleLengthYears: Double
+        get() = (peakHoldYears + floorHoldYears).coerceAtLeast(1.0)
+
+    val netCycleMultiplier: Double
+        get() = (bullPeakMultiplier * (1.0 - drawdownPercent.coerceIn(0.05, 0.95))).coerceAtLeast(0.1)
+}
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPalette: AccentPalette = AccentPalette.OBSIDIAN_EMERALD,
@@ -105,7 +121,11 @@ data class UserPreferences(
     val liveRefreshSeconds: Int = 30,
     val sampleBannerDismissed: Boolean = false,
     val lastEodSyncEpochMs: Long = 0L,
-    val lastEodSyncMarketDate: String = ""
+    val lastEodSyncMarketDate: String = "",
+    val includeVestingInDashboard: Boolean = false,
+    val includeVestingInForecast: Boolean = true,
+    val equityMeanReversionEnabled: Boolean = true,
+    val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
 ) {
     val activeCurrency: CurrencyCode
         get() = if (convertToTargetCurrency) targetCurrency else CurrencyCode.USD
@@ -150,8 +170,21 @@ data class AssetHolding(
     val manualUnitPriceUsd: Double,
     val lastClosePriceUsd: Double,
     val lastCloseEpochDay: Long,
-    val createdAtEpochMs: Long
-)
+    val createdAtEpochMs: Long,
+    val isVesting: Boolean = false,
+    val vestingEpochDay: Long? = null,
+    val taxWithholdingPercent: Double = 0.35
+) {
+    val isUnvestedEquity: Boolean
+        get() = assetClass == AssetClass.STOCK_ETF && isVesting
+
+    val effectiveQuantity: Double
+        get() = if (isUnvestedEquity) {
+            quantity * (1.0 - taxWithholdingPercent.coerceIn(0.0, 0.90))
+        } else {
+            quantity
+        }
+}
 
 data class DailyCloseRecord(
     val symbol: String,
@@ -167,7 +200,8 @@ data class AssetValuation(
     val dayChangePercent: Double,
     val dayChangeDisplay: Double,
     val weightPercent: Double,
-    val isLiveQuoted: Boolean
+    val isLiveQuoted: Boolean,
+    val effectiveQuantity: Double = holding.effectiveQuantity
 )
 
 data class ClassAllocation(
@@ -186,7 +220,8 @@ data class PortfolioStats(
     val topPerformer: AssetValuation?,
     val laggard: AssetValuation?,
     val allocations: List<ClassAllocation>,
-    val holdingCount: Int
+    val holdingCount: Int,
+    val excludedVestingCount: Int = 0
 )
 
 data class AssetLookupResult(
@@ -216,7 +251,10 @@ data class AssetForecastRow(
     val projectedValueDisplay: Double,
     val projectedGainDisplay: Double,
     val projectedGainPercent: Double,
-    val futureWeightPercent: Double
+    val futureWeightPercent: Double,
+    val isVesting: Boolean = false,
+    val vestingEpochDay: Long? = null,
+    val modelLabel: String = ""
 )
 
 data class ForecastSummary(

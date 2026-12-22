@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
@@ -11,7 +13,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AssetEntity::class,
         DailyMarketSnapshotEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MeridianDatabase : RoomDatabase() {
@@ -19,6 +21,18 @@ abstract class MeridianDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "meridian_local_eod.db"
+
+        /**
+         * Lossless schema upgrade from v1 -> v2 adding equity vesting and tax-withholding columns.
+         * Preserves existing assets in both plaintext and SQLCipher-encrypted databases.
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE assets ADD COLUMN isVesting INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE assets ADD COLUMN vestingEpochDay INTEGER")
+                db.execSQL("ALTER TABLE assets ADD COLUMN taxWithholdingPercent REAL NOT NULL DEFAULT 0.35")
+            }
+        }
 
         @Volatile
         private var sqlCipherLoaded = false
@@ -43,7 +57,9 @@ abstract class MeridianDatabase : RoomDatabase() {
                 context.applicationContext,
                 MeridianDatabase::class.java,
                 DB_NAME
-            ).fallbackToDestructiveMigration(dropAllTables = true)
+            )
+                .addMigrations(MIGRATION_1_2)
+                .fallbackToDestructiveMigration(dropAllTables = true)
 
             if (passphrase != null) {
                 ensureSqlCipherLoaded()

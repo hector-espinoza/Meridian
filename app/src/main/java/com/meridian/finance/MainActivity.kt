@@ -247,6 +247,7 @@ private fun MeridianAppShell(
 ) {
     var activeTab by rememberSaveable { mutableStateOf(MeridianTab.DASHBOARD) }
     var openProfileAddSheet by remember { mutableStateOf(false) }
+    var pendingEditHolding by remember { mutableStateOf<com.meridian.finance.domain.model.AssetHolding?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.statusMessage) {
@@ -295,6 +296,10 @@ private fun MeridianAppShell(
                         onNavigateToProfileAdd = {
                             openProfileAddSheet = true
                             activeTab = MeridianTab.PROFILE
+                        },
+                        onEditHolding = { holding ->
+                            pendingEditHolding = holding
+                            activeTab = MeridianTab.PROFILE
                         }
                     )
 
@@ -315,6 +320,8 @@ private fun MeridianAppShell(
                         vaultState = vaultState,
                         openAddSheetImmediately = openProfileAddSheet,
                         onConsumedOpenAddSheet = { openProfileAddSheet = false },
+                        holdingToEditImmediately = pendingEditHolding,
+                        onConsumedEditHolding = { pendingEditHolding = null },
                         onThemeModeChanged = viewModel::setThemeMode,
                         onAccentPaletteChanged = viewModel::setAccentPalette,
                         onTargetCurrencyChanged = viewModel::setTargetCurrency,
@@ -322,6 +329,10 @@ private fun MeridianAppShell(
                         onHideBalancesChanged = viewModel::setHideBalances,
                         onLiveAutoRefreshChanged = viewModel::setLiveAutoRefresh,
                         onLiveRefreshSecondsChanged = viewModel::setLiveRefreshSeconds,
+                        onIncludeVestingInDashboardChanged = viewModel::setIncludeVestingInDashboard,
+                        onIncludeVestingInForecastChanged = viewModel::setIncludeVestingInForecast,
+                        onEquityMeanReversionChanged = viewModel::setEquityMeanReversionEnabled,
+                        onCryptoHalvingConfigChanged = viewModel::setCryptoHalvingConfig,
                         onTickerQueryChanged = viewModel::onTickerQueryChanged,
                         onFetchProjection = viewModel::fetchProjectionForSymbol,
                         onResetLookup = viewModel::resetLookupState,

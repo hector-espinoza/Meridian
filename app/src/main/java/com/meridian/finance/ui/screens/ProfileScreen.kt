@@ -31,6 +31,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +66,7 @@ import com.meridian.finance.domain.model.AccentPalette
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetLookupResult
+import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.security.VaultSessionState
@@ -74,7 +78,21 @@ import com.meridian.finance.ui.components.CreateVaultPinDialog
 import com.meridian.finance.ui.components.SleekCard
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
+import java.time.Instant
+import java.time.LocalDate
+import java.time.Month
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
+
+private val profileVestDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+private enum class QuantityEditMode(val label: String) {
+    SET_TOTAL("Set Total"),
+    BUY_ADD("+ Buy / Add"),
+    SELL_REDUCE("- Sell")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +102,8 @@ fun ProfileScreen(
     vaultState: VaultSessionState,
     openAddSheetImmediately: Boolean,
     onConsumedOpenAddSheet: () -> Unit,
+    holdingToEditImmediately: AssetHolding?,
+    onConsumedEditHolding: () -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit,
     onAccentPaletteChanged: (AccentPalette) -> Unit,
     onTargetCurrencyChanged: (CurrencyCode) -> Unit,
@@ -91,6 +111,10 @@ fun ProfileScreen(
     onHideBalancesChanged: (Boolean) -> Unit,
     onLiveAutoRefreshChanged: (Boolean) -> Unit,
     onLiveRefreshSecondsChanged: (Int) -> Unit,
+    onIncludeVestingInDashboardChanged: (Boolean) -> Unit,
+    onIncludeVestingInForecastChanged: (Boolean) -> Unit,
+    onEquityMeanReversionChanged: (Boolean) -> Unit,
+    onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit,
     onTickerQueryChanged: (String, AssetClass) -> Unit,
     onFetchProjection: (String, AssetClass, (AssetLookupResult) -> Unit) -> Unit,
     onResetLookup: () -> Unit,
@@ -135,6 +159,15 @@ fun ProfileScreen(
         }
     }
 
+    LaunchedEffect(holdingToEditImmediately) {
+        if (holdingToEditImmediately != null) {
+            editingHolding = holdingToEditImmediately
+            onResetLookup()
+            showAssetSheet = true
+            onConsumedEditHolding()
+        }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -148,7 +181,7 @@ fun ProfileScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Portfolio holdings, theme, currency & local sync",
+                    text = "Holdings, vesting, crypto cycles, theme & vault",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -170,7 +203,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Live web query estimates avg annual return",
+                            text = "Tap any holding to edit, buy more, or set vesting",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -207,7 +240,13 @@ fun ProfileScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 10.dp),
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    editingHolding = holding
+                                    onResetLookup()
+                                    showAssetSheet = true
+                                }
+                                .padding(vertical = 10.dp, horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
@@ -233,21 +272,53 @@ fun ProfileScreen(
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         color = MaterialTheme.colorScheme.primary
                                     )
+                                    if (holding.isUnvestedEquity) {
+                                        Text(
+                                            text = "Vesting",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
-                                Text(
-                                    text = "${Formatters.formatQuantity(holding.quantity)} · ${holding.name}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = holding.rateSource,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (holding.isUnvestedEquity) {
+                                    val vestDateStr = holding.vestingEpochDay?.let {
+                                        LocalDate.ofEpochDay(it).format(profileVestDateFmt)
+                                    } ?: "No date"
+                                    val taxPct = (holding.taxWithholdingPercent * 100.0).toInt()
+                                    Text(
+                                        text = "${Formatters.formatQuantity(holding.quantity)} gross → ${Formatters.formatQuantity(holding.effectiveQuantity)} net ($taxPct% tax)",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Vests $vestDateStr · Auto-merges into vested ${holding.symbol}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Text(
+                                        text = "${Formatters.formatQuantity(holding.quantity)} · ${holding.name}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = holding.rateSource,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             IconButton(
@@ -279,6 +350,20 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
+
+        // Equity Vesting & Forecast Projection Rules Card
+        item {
+            ProjectionRulesCard(
+                includeVestingInDashboard = prefs.includeVestingInDashboard,
+                includeVestingInForecast = prefs.includeVestingInForecast,
+                equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
+                cryptoHalvingConfig = prefs.cryptoHalvingConfig,
+                onIncludeVestingInDashboardChanged = onIncludeVestingInDashboardChanged,
+                onIncludeVestingInForecastChanged = onIncludeVestingInForecastChanged,
+                onEquityMeanReversionChanged = onEquityMeanReversionChanged,
+                onCryptoHalvingConfigChanged = onCryptoHalvingConfigChanged
+            )
         }
 
         // Appearance: Theme Mode & Color Palette
@@ -1077,6 +1162,351 @@ fun ProfileScreen(
 }
 
 @Composable
+private fun ProjectionRulesCard(
+    includeVestingInDashboard: Boolean,
+    includeVestingInForecast: Boolean,
+    equityMeanReversionEnabled: Boolean,
+    cryptoHalvingConfig: CryptoHalvingConfig,
+    onIncludeVestingInDashboardChanged: (Boolean) -> Unit,
+    onIncludeVestingInForecastChanged: (Boolean) -> Unit,
+    onEquityMeanReversionChanged: (Boolean) -> Unit,
+    onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit
+) {
+    val extended = LocalMeridianColors.current
+
+    var startYearText by remember(cryptoHalvingConfig.startYear) {
+        mutableStateOf(cryptoHalvingConfig.startYear.toString())
+    }
+    var startMonth by remember(cryptoHalvingConfig.startMonth) {
+        mutableStateOf(cryptoHalvingConfig.startMonth)
+    }
+    var multiplierText by remember(cryptoHalvingConfig.bullPeakMultiplier) {
+        mutableStateOf(String.format(Locale.US, "%.1f", cryptoHalvingConfig.bullPeakMultiplier))
+    }
+    var peakYearsText by remember(cryptoHalvingConfig.peakHoldYears) {
+        mutableStateOf(String.format(Locale.US, "%.1f", cryptoHalvingConfig.peakHoldYears))
+    }
+    var drawdownPctText by remember(cryptoHalvingConfig.drawdownPercent) {
+        mutableStateOf(String.format(Locale.US, "%.0f", cryptoHalvingConfig.drawdownPercent * 100.0))
+    }
+    var floorYearsText by remember(cryptoHalvingConfig.floorHoldYears) {
+        mutableStateOf(String.format(Locale.US, "%.1f", cryptoHalvingConfig.floorHoldYears))
+    }
+    var cycleError by remember { mutableStateOf<String?>(null) }
+
+    SleekCard {
+        Text(
+            text = "Equity Vesting & Projections",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Control how unvested grants, equity compounding, and crypto halving cycles behave",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Vesting in Dashboard toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Count Vesting Equity in Dashboard",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Include net after-tax unvested equity in Total Assets",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = includeVestingInDashboard,
+                onCheckedChange = onIncludeVestingInDashboardChanged
+            )
+        }
+
+        HorizontalDivider(
+            color = extended.cardBorder.copy(alpha = 0.6f),
+            modifier = Modifier.padding(vertical = 10.dp)
+        )
+
+        // Vesting in Forecast toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Count Vesting Equity in Forecast",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Grants step into Forecast on their vesting date (net of tax)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = includeVestingInForecast,
+                onCheckedChange = onIncludeVestingInForecastChanged
+            )
+        }
+
+        HorizontalDivider(
+            color = extended.cardBorder.copy(alpha = 0.6f),
+            modifier = Modifier.padding(vertical = 10.dp)
+        )
+
+        // Equity Mean-Reversion Realism toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Mean-Reverting Equity Realism",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (equityMeanReversionEnabled) {
+                        "Full asset rate Y1–3, then tapers high rates toward 10%/yr"
+                    } else {
+                        "Pure uncapped cumulative compounding every year"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = equityMeanReversionEnabled,
+                onCheckedChange = onEquityMeanReversionChanged
+            )
+        }
+
+        HorizontalDivider(
+            color = extended.cardBorder.copy(alpha = 0.6f),
+            modifier = Modifier.padding(vertical = 10.dp)
+        )
+
+        // Crypto 4-Year Halving Cycle Simulator
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Crypto Halving Cycle Simulation",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (cryptoHalvingConfig.enabled) {
+                        val cyc = String.format(Locale.US, "%.1f", cryptoHalvingConfig.cycleLengthYears)
+                        val mult = String.format(Locale.US, "%.1fx", cryptoHalvingConfig.bullPeakMultiplier)
+                        val drop = (cryptoHalvingConfig.drawdownPercent * 100.0).toInt()
+                        val net = String.format(Locale.US, "%.2fx", cryptoHalvingConfig.netCycleMultiplier)
+                        "${cyc}Y cycle · $mult peak → -$drop% floor · Net $net/cycle"
+                    } else {
+                        "Using standard annual rate for crypto projections"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = cryptoHalvingConfig.enabled,
+                onCheckedChange = { enabled ->
+                    onCryptoHalvingConfigChanged(cryptoHalvingConfig.copy(enabled = enabled))
+                }
+            )
+        }
+
+        if (cryptoHalvingConfig.enabled) {
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = startYearText,
+                    onValueChange = {
+                        startYearText = it.filter(Char::isDigit).take(4)
+                        cycleError = null
+                    },
+                    label = { Text("Cycle Start Year") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f)
+                )
+
+                val monthLabel = Month.of(startMonth.coerceIn(1, 12))
+                    .getDisplayName(TextStyle.SHORT, Locale.US)
+                OutlinedButton(
+                    onClick = {
+                        startMonth = if (startMonth >= 12) 1 else startMonth + 1
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .height(54.dp)
+                ) {
+                    Text("Start: $monthLabel")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = multiplierText,
+                    onValueChange = {
+                        multiplierText = it
+                        cycleError = null
+                    },
+                    label = { Text("Rally Peak (x)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = peakYearsText,
+                    onValueChange = {
+                        peakYearsText = it
+                        cycleError = null
+                    },
+                    label = { Text("Peak Hold (yrs)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = drawdownPctText,
+                    onValueChange = {
+                        drawdownPctText = it
+                        cycleError = null
+                    },
+                    label = { Text("Drawdown (%)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = floorYearsText,
+                    onValueChange = {
+                        floorYearsText = it
+                        cycleError = null
+                    },
+                    label = { Text("Floor Hold (yrs)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            cycleError?.let { err ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val defaults = CryptoHalvingConfig(enabled = true)
+                        startYearText = defaults.startYear.toString()
+                        startMonth = defaults.startMonth
+                        multiplierText = String.format(Locale.US, "%.1f", defaults.bullPeakMultiplier)
+                        peakYearsText = String.format(Locale.US, "%.1f", defaults.peakHoldYears)
+                        drawdownPctText = String.format(Locale.US, "%.0f", defaults.drawdownPercent * 100.0)
+                        floorYearsText = String.format(Locale.US, "%.1f", defaults.floorHoldYears)
+                        cycleError = null
+                        onCryptoHalvingConfigChanged(defaults)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Reset 4Y Default")
+                }
+                Button(
+                    onClick = {
+                        val sy = startYearText.toIntOrNull()
+                        val mult = multiplierText.trim().toDoubleOrNull()
+                        val peakY = peakYearsText.trim().toDoubleOrNull()
+                        val dropPct = drawdownPctText.trim().toDoubleOrNull()
+                        val floorY = floorYearsText.trim().toDoubleOrNull()
+
+                        when {
+                            sy == null || sy !in 2012..2050 ->
+                                cycleError = "Enter a start year between 2012 and 2050"
+                            mult == null || mult < 1.1 || mult > 20.0 ->
+                                cycleError = "Peak multiplier must be between 1.1x and 20x"
+                            peakY == null || peakY < 0.25 || peakY > 5.0 ->
+                                cycleError = "Peak hold must be between 0.25 and 5 years"
+                            dropPct == null || dropPct < 5.0 || dropPct > 95.0 ->
+                                cycleError = "Drawdown must be between 5% and 95%"
+                            floorY == null || floorY < 0.25 || floorY > 8.0 ->
+                                cycleError = "Floor hold must be between 0.25 and 8 years"
+                            else -> {
+                                cycleError = null
+                                onCryptoHalvingConfigChanged(
+                                    CryptoHalvingConfig(
+                                        enabled = true,
+                                        startYear = sy,
+                                        startMonth = startMonth,
+                                        bullPeakMultiplier = mult,
+                                        peakHoldYears = peakY,
+                                        drawdownPercent = dropPct / 100.0,
+                                        floorHoldYears = floorY
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Apply Cycle")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun AddEditAssetSheetContent(
     initialHolding: AssetHolding?,
     lookupState: AssetLookupUiState,
@@ -1085,6 +1515,7 @@ private fun AddEditAssetSheetContent(
     onSave: (AssetHolding) -> Unit,
     onCancel: () -> Unit
 ) {
+    val isEditing = initialHolding != null
     var assetClass by remember(initialHolding) {
         mutableStateOf(initialHolding?.assetClass ?: AssetClass.STOCK_ETF)
     }
@@ -1093,6 +1524,9 @@ private fun AddEditAssetSheetContent(
     }
     var name by remember(initialHolding) {
         mutableStateOf(initialHolding?.name ?: "")
+    }
+    var quantityEditMode by remember(initialHolding) {
+        mutableStateOf(QuantityEditMode.SET_TOTAL)
     }
     var quantityText by remember(initialHolding) {
         mutableStateOf(initialHolding?.quantity?.let { Formatters.formatQuantity(it).replace(",", "") } ?: "")
@@ -1123,7 +1557,35 @@ private fun AddEditAssetSheetContent(
             initialHolding?.rateSource ?: "Default ${assetClass.shortLabel} benchmark"
         )
     }
+    var isVesting by remember(initialHolding) {
+        mutableStateOf(initialHolding?.isUnvestedEquity ?: false)
+    }
+    var vestingEpochDay by remember(initialHolding) {
+        mutableStateOf(
+            initialHolding?.vestingEpochDay ?: LocalDate.now().plusYears(1).toEpochDay()
+        )
+    }
+    var taxWithholdingText by remember(initialHolding) {
+        mutableStateOf(
+            String.format(
+                Locale.US,
+                "%.0f",
+                (initialHolding?.taxWithholdingPercent ?: 0.35) * 100.0
+            )
+        )
+    }
+    var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    // Live computed resulting quantity when editing via + Buy / - Sell / Set Total
+    val parsedInputQty = quantityText.trim().toDoubleOrNull()
+    val resultingQuantity: Double? = when {
+        parsedInputQty == null -> null
+        initialHolding == null || quantityEditMode == QuantityEditMode.SET_TOTAL -> parsedInputQty
+        quantityEditMode == QuantityEditMode.BUY_ADD -> initialHolding.quantity + parsedInputQty
+        quantityEditMode == QuantityEditMode.SELL_REDUCE -> initialHolding.quantity - parsedInputQty
+        else -> parsedInputQty
+    }
 
     Column(
         modifier = Modifier
@@ -1153,6 +1615,9 @@ private fun AddEditAssetSheetContent(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             assetClass = ac
+                            if (ac != AssetClass.STOCK_ETF) {
+                                isVesting = false
+                            }
                             if (initialHolding == null) {
                                 ratePercentText = String.format(Locale.US, "%.1f", ac.defaultAnnualRate * 100.0)
                                 rateSource = "Default ${ac.shortLabel} benchmark"
@@ -1317,19 +1782,73 @@ private fun AddEditAssetSheetContent(
             modifier = Modifier.fillMaxWidth()
         )
 
+        // Quick position adjustment bar when editing an existing holding (+ Buy / - Sell / Set Total)
+        if (initialHolding != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuantityEditMode.entries.forEach { mode ->
+                    val selected = quantityEditMode == mode
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                quantityEditMode = mode
+                                validationError = null
+                                quantityText = if (mode == QuantityEditMode.SET_TOTAL) {
+                                    Formatters.formatQuantity(initialHolding.quantity).replace(",", "")
+                                } else {
+                                    ""
+                                }
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        }
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val qtyLabel = when {
+                isEditing && quantityEditMode == QuantityEditMode.BUY_ADD ->
+                    if (assetClass == AssetClass.CASH_HYSA) "Add Amount" else "Qty Bought"
+                isEditing && quantityEditMode == QuantityEditMode.SELL_REDUCE ->
+                    if (assetClass == AssetClass.CASH_HYSA) "Withdraw" else "Qty Sold"
+                assetClass == AssetClass.CASH_HYSA -> "Amount (USD)"
+                else -> if (isVesting) "Gross Shares" else "Quantity"
+            }
             OutlinedTextField(
                 value = quantityText,
                 onValueChange = {
                     quantityText = it
                     validationError = null
                 },
-                label = {
-                    Text(if (assetClass == AssetClass.CASH_HYSA) "Amount (USD)" else "Quantity")
-                },
+                label = { Text(qtyLabel) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f)
@@ -1343,6 +1862,130 @@ private fun AddEditAssetSheetContent(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        if (initialHolding != null && quantityEditMode != QuantityEditMode.SET_TOTAL) {
+            val opSymbol = if (quantityEditMode == QuantityEditMode.BUY_ADD) "+" else "−"
+            val previewText = if (parsedInputQty != null && parsedInputQty > 0.0 && resultingQuantity != null) {
+                "Current ${Formatters.formatQuantity(initialHolding.quantity)} $opSymbol ${Formatters.formatQuantity(parsedInputQty)} → New total: ${Formatters.formatQuantity(resultingQuantity.coerceAtLeast(0.0))}"
+            } else {
+                "Current holding: ${Formatters.formatQuantity(initialHolding.quantity)}"
+            }
+            Text(
+                text = previewText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+
+        // Equity Vesting Controls (only for Stocks & ETFs)
+        if (assetClass == AssetClass.STOCK_ETF) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, LocalMeridianColors.current.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Equity Status",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(false to "Vested", true to "Vesting").forEach { (vestOption, label) ->
+                            val selected = isVesting == vestOption
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        isVesting = vestOption
+                                        validationError = null
+                                    },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else LocalMeridianColors.current.cardBorder
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isVesting) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { showDatePicker = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1.15f)
+                                    .height(54.dp)
+                            ) {
+                                val dateStr = LocalDate.ofEpochDay(vestingEpochDay).format(profileVestDateFmt)
+                                Text("Vest: $dateStr")
+                            }
+
+                            OutlinedTextField(
+                                value = taxWithholdingText,
+                                onValueChange = {
+                                    taxWithholdingText = it
+                                    validationError = null
+                                },
+                                label = { Text("Tax (%)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(0.85f)
+                            )
+                        }
+
+                        val taxPctVal = (taxWithholdingText.trim().toDoubleOrNull() ?: 35.0).coerceIn(0.0, 90.0)
+                        val grossPreview = resultingQuantity?.takeIf { it > 0.0 }
+                        val netInfo = if (grossPreview != null) {
+                            val netPreview = grossPreview * (1.0 - taxPctVal / 100.0)
+                            "${Formatters.formatQuantity(grossPreview)} gross → ${Formatters.formatQuantity(netPreview)} net shares after ${taxPctVal.toInt()}% tax · merges into vested ${symbol.ifBlank { "equity" }} on vest date"
+                        } else {
+                            "Default 35% sell-to-cover withholding · net shares auto-merge into vested equity on vest date"
+                        }
+                        Text(
+                            text = netInfo,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
 
         OutlinedTextField(
@@ -1387,34 +2030,45 @@ private fun AddEditAssetSheetContent(
             Button(
                 onClick = {
                     val cleanSymbol = symbol.trim().uppercase(Locale.US)
-                    val qty = quantityText.trim().toDoubleOrNull()
+                    val inputQty = quantityText.trim().toDoubleOrNull()
+                    val finalQty = resultingQuantity
                     val ratePct = ratePercentText.trim().toDoubleOrNull()
                     val unitPrice = unitPriceText.trim().toDoubleOrNull()
                         ?: if (!assetClass.isMarketTracked) 1.0 else 0.0
+                    val taxPct = taxWithholdingText.trim().toDoubleOrNull()
 
                     when {
                         cleanSymbol.isBlank() -> validationError = "Enter a ticker or asset label"
-                        qty == null || qty <= 0.0 -> validationError = "Enter a valid positive quantity"
+                        inputQty == null || inputQty <= 0.0 ->
+                            validationError = "Enter a valid positive quantity"
+                        finalQty == null || finalQty <= 0.0 ->
+                            validationError = "Resulting quantity must be greater than zero"
                         ratePct == null -> validationError = "Enter a valid annual rate percentage"
+                        assetClass == AssetClass.STOCK_ETF && isVesting && (taxPct == null || taxPct < 0.0 || taxPct > 90.0) ->
+                            validationError = "Enter tax withholding between 0% and 90%"
                         else -> {
                             val normalizedSymbol = if (assetClass == AssetClass.CRYPTO && !cleanSymbol.contains("-")) {
                                 "$cleanSymbol-USD"
                             } else {
                                 cleanSymbol
                             }
+                            val equityVesting = assetClass == AssetClass.STOCK_ETF && isVesting
                             onSave(
                                 AssetHolding(
                                     id = initialHolding?.id ?: 0L,
                                     symbol = normalizedSymbol,
                                     name = name.trim().ifBlank { normalizedSymbol },
                                     assetClass = assetClass,
-                                    quantity = qty,
+                                    quantity = finalQty,
                                     projectedAnnualRate = (ratePct / 100.0).coerceIn(-0.50, 1.0),
                                     rateSource = rateSource,
                                     manualUnitPriceUsd = unitPrice,
                                     lastClosePriceUsd = if (unitPrice > 0.0) unitPrice else (initialHolding?.lastClosePriceUsd ?: 0.0),
                                     lastCloseEpochDay = initialHolding?.lastCloseEpochDay ?: 0L,
-                                    createdAtEpochMs = initialHolding?.createdAtEpochMs ?: System.currentTimeMillis()
+                                    createdAtEpochMs = initialHolding?.createdAtEpochMs ?: System.currentTimeMillis(),
+                                    isVesting = equityVesting,
+                                    vestingEpochDay = if (equityVesting) vestingEpochDay else null,
+                                    taxWithholdingPercent = if (equityVesting) ((taxPct ?: 35.0) / 100.0) else 0.35
                                 )
                             )
                         }
@@ -1425,6 +2079,39 @@ private fun AddEditAssetSheetContent(
             ) {
                 Text(if (initialHolding == null) "Save Asset" else "Update")
             }
+        }
+    }
+
+    if (showDatePicker) {
+        val initialMillis = LocalDate.ofEpochDay(vestingEpochDay)
+            .atStartOfDay(ZoneOffset.UTC)
+            .toInstant()
+            .toEpochMilli()
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { selectedMs ->
+                            vestingEpochDay = Instant.ofEpochMilli(selectedMs)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                                .toEpochDay()
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
         }
     }
 }

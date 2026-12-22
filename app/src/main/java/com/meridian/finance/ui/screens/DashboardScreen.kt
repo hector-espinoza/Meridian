@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.meridian.finance.domain.model.AssetClass
+import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetValuation
 import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.CurrencyCode
@@ -63,6 +64,11 @@ import com.meridian.finance.ui.components.PulsingStatusDot
 import com.meridian.finance.ui.components.SleekCard
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val vestDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
 @Composable
 fun DashboardScreen(
@@ -77,6 +83,7 @@ fun DashboardScreen(
     onLoadSample: () -> Unit,
     onDismissSample: () -> Unit,
     onNavigateToProfileAdd: () -> Unit,
+    onEditHolding: (AssetHolding) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extended = LocalMeridianColors.current
@@ -494,12 +501,25 @@ fun DashboardScreen(
                         AssetBreakdownRow(
                             valuation = valuation,
                             currency = currency,
-                            hidden = hidden
+                            hidden = hidden,
+                            onClick = { onEditHolding(valuation.holding) }
                         )
                         if (index < uiState.filteredValuations.lastIndex) {
                             HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.6f))
                         }
                     }
+                }
+
+                if (uiState.portfolioStats.excludedVestingCount > 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val count = uiState.portfolioStats.excludedVestingCount
+                    Text(
+                        text = "$count vesting equity ${if (count == 1) "grant" else "grants"} excluded from total · toggle in Profile",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -541,16 +561,20 @@ private fun FilterChipText(
 private fun AssetBreakdownRow(
     valuation: AssetValuation,
     currency: CurrencyCode,
-    hidden: Boolean
+    hidden: Boolean,
+    onClick: () -> Unit
 ) {
     val extended = LocalMeridianColors.current
     val dayColor = if (valuation.dayChangePercent >= -0.004) extended.positive else extended.negative
     val accentDot = extended.colorForClass(valuation.holding.assetClass)
+    val holding = valuation.holding
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Asset symbol & quantity
@@ -566,16 +590,38 @@ private fun AssetBreakdownRow(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = holding.symbol,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (holding.isUnvestedEquity) {
+                        Text(
+                            text = "Vesting",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                val qtySubtitle = if (holding.isUnvestedEquity) {
+                    val vestStr = holding.vestingEpochDay?.let { LocalDate.ofEpochDay(it).format(vestDateFmt) } ?: "Scheduled"
+                    "${Formatters.formatQuantity(valuation.effectiveQuantity)} net · $vestStr"
+                } else {
+                    "${Formatters.formatQuantity(holding.quantity)} · ${holding.assetClass.shortLabel}"
+                }
                 Text(
-                    text = valuation.holding.symbol,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${Formatters.formatQuantity(valuation.holding.quantity)} · ${valuation.holding.assetClass.shortLabel}",
+                    text = qtySubtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -618,7 +664,7 @@ private fun AssetBreakdownRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${String.format("%.1f", valuation.weightPercent)}%",
+                text = "${String.format(Locale.US, "%.1f", valuation.weightPercent)}%",
                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
