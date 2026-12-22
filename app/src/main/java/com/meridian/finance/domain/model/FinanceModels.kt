@@ -44,7 +44,9 @@ enum class PropertyCountry(
     val shortLabel: String,
     val defaultAppreciationRate: Double,
     val defaultMortgageApr: Double,
-    val appreciationSource: String
+    val appreciationSource: String,
+    val stabilizationCapMultiple: Double,
+    val stabilizationSummary: String
 ) {
     US(
         code = "US",
@@ -52,7 +54,9 @@ enum class PropertyCountry(
         shortLabel = "US",
         defaultAppreciationRate = 0.045,
         defaultMortgageApr = 0.065,
-        appreciationSource = "US historical residential avg (FHFA / Case-Shiller)"
+        appreciationSource = "US historical residential avg (FHFA / Case-Shiller)",
+        stabilizationCapMultiple = 2.25,
+        stabilizationSummary = "Affordability & aging cap (~2.25x ceiling)"
     ),
     MX(
         code = "MX",
@@ -60,7 +64,9 @@ enum class PropertyCountry(
         shortLabel = "MX",
         defaultAppreciationRate = 0.065,
         defaultMortgageApr = 0.105,
-        appreciationSource = "Mexico residential index avg (SHF)"
+        appreciationSource = "Mexico residential index avg (SHF)",
+        stabilizationCapMultiple = 2.75,
+        stabilizationSummary = "Affordability & aging cap (~2.75x ceiling)"
     );
 
     companion object {
@@ -163,8 +169,10 @@ data class UserPreferences(
     val lastEodSyncMarketDate: String = "",
     val includeVestingInDashboard: Boolean = false,
     val includeVestingInForecast: Boolean = true,
+    val includeRealEstateInDashboard: Boolean = true,
     val includeRealEstateInForecast: Boolean = true,
     val equityMeanReversionEnabled: Boolean = true,
+    val realEstateStabilizationEnabled: Boolean = true,
     val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
 ) {
     val activeCurrency: CurrencyCode
@@ -301,7 +309,8 @@ data class PortfolioStats(
     val laggard: AssetValuation?,
     val allocations: List<ClassAllocation>,
     val holdingCount: Int,
-    val excludedVestingCount: Int = 0
+    val excludedVestingCount: Int = 0,
+    val excludedRealEstateCount: Int = 0
 )
 
 data class AssetLookupResult(

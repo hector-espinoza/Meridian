@@ -207,12 +207,18 @@ class MeridianViewModel(
         } else {
             holdings.count { it.isUnvestedEquity }
         }
+        val excludedRealEstateDashboardCount = if (prefs.includeRealEstateInDashboard) {
+            0
+        } else {
+            holdings.count { it.isRealEstate }
+        }
 
         val valuations = PortfolioCalculator.buildValuations(
             holdings = holdings,
             liveQuotes = live.quotes,
             fxRateFromUsd = activeFxRate,
-            includeVesting = prefs.includeVestingInDashboard
+            includeVesting = prefs.includeVestingInDashboard,
+            includeRealEstate = prefs.includeRealEstateInDashboard
         )
         val series = PortfolioCalculator.buildHistoricalSeries(
             holdings = holdings,
@@ -222,12 +228,14 @@ class MeridianViewModel(
             range = sel.range,
             fxRateFromUsd = activeFxRate,
             now = now,
-            includeVesting = prefs.includeVestingInDashboard
+            includeVesting = prefs.includeVestingInDashboard,
+            includeRealEstate = prefs.includeRealEstateInDashboard
         )
         val stats = PortfolioCalculator.buildPortfolioStats(
             valuations = valuations,
             chartSeries = series,
-            excludedVestingCount = excludedVestingCount
+            excludedVestingCount = excludedVestingCount,
+            excludedRealEstateCount = excludedRealEstateDashboardCount
         )
         val forecast = PortfolioCalculator.buildForecast(
             holdings = holdings,
@@ -239,6 +247,7 @@ class MeridianViewModel(
             includeVestingInForecast = prefs.includeVestingInForecast,
             includeRealEstateInForecast = prefs.includeRealEstateInForecast,
             equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
+            realEstateStabilizationEnabled = prefs.realEstateStabilizationEnabled,
             cryptoHalvingConfig = prefs.cryptoHalvingConfig
         )
 
@@ -510,12 +519,20 @@ class MeridianViewModel(
         viewModelScope.launch { preferencesRepository.setIncludeVestingInForecast(include) }
     }
 
+    fun setIncludeRealEstateInDashboard(include: Boolean) {
+        viewModelScope.launch { preferencesRepository.setIncludeRealEstateInDashboard(include) }
+    }
+
     fun setIncludeRealEstateInForecast(include: Boolean) {
         viewModelScope.launch { preferencesRepository.setIncludeRealEstateInForecast(include) }
     }
 
     fun setEquityMeanReversionEnabled(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setEquityMeanReversionEnabled(enabled) }
+    }
+
+    fun setRealEstateStabilizationEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setRealEstateStabilizationEnabled(enabled) }
     }
 
     fun setCryptoHalvingConfig(config: CryptoHalvingConfig) {

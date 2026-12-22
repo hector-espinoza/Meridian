@@ -220,7 +220,9 @@ object PortfolioCalculator {
         val projectedPropertyValue: Double,
         val remainingMortgage: Double,
         val projectedEquity: Double,
-        val payoffMonth: Int?
+        val payoffMonth: Int?,
+        val stabilizedCapValue: Double? = null,
+        val marginalAnnualRateAtHorizon: Double = 0.0
     )
 
     /**
@@ -242,8 +244,58 @@ object PortfolioCalculator {
     }
 
     /**
-     * Projects future Real Estate property value, remaining mortgage balance (via exact monthly
-     * amortization), and net property equity (`max(0, propertyValue - remainingMortgage)`).
+     * Projects Real Estate market value at [years] with optional **Affordability & Structure-Aging
+     * Stabilization**.
+     *
+     * Economically, residential properties cannot compound exponentially without bound over 20–30
+     * years: local household income (price-to-income affordability ceilings) and physical building
+     * depreciation constrain long-run appreciation. When [stabilizationEnabled] is true and
+     * [annualAppreciationRate] > 0, value follows a smooth saturation curve whose initial growth
+     * rate at `t = 0` equals exactly [annualAppreciationRate] and asymptotically approaches
+     * `marketValueToday * stabilizationCapMultiple`:
+     *
+     *   V(t) = V0 * (1 + (M - 1) * (1 - exp(-(r0 / (M - 1)) * t)))
+     */
+    fun projectRealEstateValue(
+        marketValueToday: Double,
+        annualAppreciationRate: Double,
+        years: Double,
+        stabilizationEnabled: Boolean = true,
+        stabilizationCapMultiple: Double = 2.25
+    ): Double {
+        val safeMarket = marketValueToday.coerceAtLeast(0.0)
+        if (safeMarket <= 0.0 || years <= 0.0) return safeMarket
+        val rate = annualAppreciationRate.coerceIn(-0.20, 0.30)
+        val capMult = stabilizationCapMultiple.coerceAtLeast(1.15)
+        if (!stabilizationEnabled || rate <= 0.0) {
+            return (safeMarket * (1.0 + rate).pow(years)).coerceAtLeast(0.0)
+        }
+        val headroom = capMult - 1.0
+        val multiplier = 1.0 + headroom * (1.0 - exp(-(rate / headroom) * years))
+        return (safeMarket * multiplier).coerceAtLeast(0.0)
+    }
+
+    /**
+     * Instantaneous marginal annual appreciation rate at year [years] under the stabilization curve.
+     */
+    fun effectiveRealEstateMarginalRate(
+        annualAppreciationRate: Double,
+        years: Double,
+        stabilizationEnabled: Boolean = true,
+        stabilizationCapMultiple: Double = 2.25
+    ): Double {
+        val rate = annualAppreciationRate.coerceIn(-0.20, 0.30)
+        if (!stabilizationEnabled || rate <= 0.0 || years <= 0.0) return rate
+        val headroom = (stabilizationCapMultiple.coerceAtLeast(1.15)) - 1.0
+        val decay = exp(-(rate / headroom) * years)
+        val mult = 1.0 + headroom * (1.0 - decay)
+        return if (mult > 0.0) (rate * decay) / mult else 0.0
+    }
+
+    /**
+     * Projects future Real Estate property value (with optional affordability/aging stabilization),
+     * remaining mortgage balance (via exact monthly amortization), and net property equity
+     * (`max(0, propertyValue - remainingMortgage)`).
      */
     fun projectRealEstateEquity(
         marketValueToday: Double,
@@ -251,21 +303,39 @@ object PortfolioCalculator {
         annualAppreciationRate: Double,
         mortgageAnnualInterestRate: Double,
         monthlyMortgagePayment: Double,
-        months: Int
+        months: Int,
+        stabilizationEnabled: Boolean = true,
+        stabilizationCapMultiple: Double = 2.25
     ): RealEstateProjection {
         val safeMarket = marketValueToday.coerceAtLeast(0.0)
         val safeLoanStart = mortgageBalanceToday.coerceAtLeast(0.0)
+        val safeCap = stabilizationCapMultiple.coerceAtLeast(1.15)
+        val capVal = if (stabilizationEnabled && annualAppreciationRate > 0.0) safeMarket * safeCap else null
         if (months <= 0) {
             return RealEstateProjection(
                 projectedPropertyValue = safeMarket,
                 remainingMortgage = safeLoanStart,
                 projectedEquity = (safeMarket - safeLoanStart).coerceAtLeast(0.0),
-                payoffMonth = if (safeLoanStart <= 0.01) 0 else null
+                payoffMonth = if (safeLoanStart <= 0.01) 0 else null,
+                stabilizedCapValue = capVal,
+                marginalAnnualRateAtHorizon = annualAppreciationRate.coerceIn(-0.20, 0.30)
             )
         }
 
-        val monthlyApprec = (1.0 + annualAppreciationRate.coerceIn(-0.20, 0.30)).pow(1.0 / 12.0) - 1.0
-        val projectedPropVal = safeMarket * (1.0 + monthlyApprec).pow(months)
+        val years = months / 12.0
+        val projectedPropVal = projectRealEstateValue(
+            marketValueToday = safeMarket,
+            annualAppreciationRate = annualAppreciationRate,
+            years = years,
+            stabilizationEnabled = stabilizationEnabled,
+            stabilizationCapMultiple = safeCap
+        )
+        val marginalRate = effectiveRealEstateMarginalRate(
+            annualAppreciationRate = annualAppreciationRate,
+            years = years,
+            stabilizationEnabled = stabilizationEnabled,
+            stabilizationCapMultiple = safeCap
+        )
 
         var loan = safeLoanStart
         var payoffMonth: Int? = if (loan <= 0.01) 0 else null
@@ -293,7 +363,9 @@ object PortfolioCalculator {
             projectedPropertyValue = projectedPropVal.coerceAtLeast(0.0),
             remainingMortgage = loan,
             projectedEquity = (projectedPropVal - loan).coerceAtLeast(0.0),
-            payoffMonth = payoffMonth
+            payoffMonth = payoffMonth,
+            stabilizedCapValue = capVal,
+            marginalAnnualRateAtHorizon = marginalRate
         )
     }
 
@@ -350,9 +422,13 @@ object PortfolioCalculator {
         holdings: List<AssetHolding>,
         liveQuotes: Map<String, LiveQuote>,
         fxRateFromUsd: Double,
-        includeVesting: Boolean = false
+        includeVesting: Boolean = false,
+        includeRealEstate: Boolean = true
     ): List<AssetValuation> {
-        val activeHoldings = if (includeVesting) holdings else holdings.filter { !it.isUnvestedEquity }
+        val activeHoldings = holdings.filter { h ->
+            (includeVesting || !h.isUnvestedEquity) &&
+                (includeRealEstate || !h.isRealEstate)
+        }
         if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
 
@@ -440,7 +516,8 @@ object PortfolioCalculator {
             range = range,
             fxRateFromUsd = fxRateFromUsd,
             now = now,
-            includeVesting = true
+            includeVesting = true,
+            includeRealEstate = true
         )
     }
 
@@ -452,9 +529,13 @@ object PortfolioCalculator {
         range: TimeRange,
         fxRateFromUsd: Double,
         now: Instant = Instant.now(),
-        includeVesting: Boolean = false
+        includeVesting: Boolean = false,
+        includeRealEstate: Boolean = true
     ): List<ChartPoint> {
-        val activeHoldings = if (includeVesting) holdings else holdings.filter { !it.isUnvestedEquity }
+        val activeHoldings = holdings.filter { h ->
+            (includeVesting || !h.isUnvestedEquity) &&
+                (includeRealEstate || !h.isRealEstate)
+        }
         if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
 
@@ -626,7 +707,8 @@ object PortfolioCalculator {
     fun buildPortfolioStats(
         valuations: List<AssetValuation>,
         chartSeries: List<ChartPoint>,
-        excludedVestingCount: Int = 0
+        excludedVestingCount: Int = 0,
+        excludedRealEstateCount: Int = 0
     ): PortfolioStats {
         val total = valuations.sumOf { it.totalValueDisplay }
         val firstVal = chartSeries.firstOrNull()?.value ?: total
@@ -670,7 +752,8 @@ object PortfolioCalculator {
             laggard = laggard,
             allocations = allocations,
             holdingCount = valuations.size,
-            excludedVestingCount = excludedVestingCount
+            excludedVestingCount = excludedVestingCount,
+            excludedRealEstateCount = excludedRealEstateCount
         )
     }
 
@@ -682,8 +765,8 @@ object PortfolioCalculator {
      * - **Crypto (`CRYPTO`)**: Configurable 4-year halving cycle simulation (when enabled in
      *   [cryptoHalvingConfig]), anchored cleanly to today's live value, or standard compounding when disabled.
      * - **Real Estate (`REAL_ESTATE`)**: Optional (controlled by [includeRealEstateInForecast]). Appreciates
-     *   market value at country-based residential rate while amortizing any mortgage monthly to compute
-     *   future property equity.
+     *   market value at country-based residential rate with optional affordability/aging stabilization cap
+     *   ([realEstateStabilizationEnabled]) while amortizing any mortgage monthly to compute future equity.
      * - **Cash & Fixed Income (`CASH_HYSA`, `BOND_CUSTOM`)**: Steady APY / fixed-yield compounding.
      */
     fun buildForecast(
@@ -696,6 +779,7 @@ object PortfolioCalculator {
         includeVestingInForecast: Boolean = true,
         includeRealEstateInForecast: Boolean = true,
         equityMeanReversionEnabled: Boolean = true,
+        realEstateStabilizationEnabled: Boolean = true,
         cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
     ): ForecastSummary {
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
@@ -902,7 +986,9 @@ object PortfolioCalculator {
                         annualAppreciationRate = scenarioRate,
                         mortgageAnnualInterestRate = h.mortgageAnnualInterestRate,
                         monthlyMortgagePayment = h.mortgageMonthlyPaymentUsd * safeFx,
-                        months = months
+                        months = months,
+                        stabilizationEnabled = realEstateStabilizationEnabled,
+                        stabilizationCapMultiple = h.propertyCountry.stabilizationCapMultiple
                     )
                     reProj.projectedEquity + (contrib * months)
                 }
@@ -998,6 +1084,8 @@ object PortfolioCalculator {
             Triple(valuation, projectedVal, Triple(startingValToday, gain, gainPct))
         }
 
+        val holdingById = valuations.associate { it.holding.id to it.holding }
+
         val futureRows = projectedRowsRaw.map { (valuation, projectedVal, metrics) ->
             val (startingValToday, gain, gainPct) = metrics
             val h = valuation.holding
@@ -1008,8 +1096,14 @@ object PortfolioCalculator {
                     "Vests $vestStr · ${formatNetQty(h.effectiveQuantity)} net"
                 }
                 h.isRealEstate -> {
+                    val capNote = if (realEstateStabilizationEnabled && h.projectedAnnualRate > 0.0) {
+                        val capStr = String.format(Locale.US, "%.2fx cap", h.propertyCountry.stabilizationCapMultiple)
+                        " · $capStr"
+                    } else {
+                        ""
+                    }
                     if (!h.isMortgaged || h.effectiveMortgageBalanceUsd <= 0.0) {
-                        "${h.propertyCountry.shortLabel} $ratePctLabel · Owned"
+                        "${h.propertyCountry.shortLabel} $ratePctLabel$capNote · Owned"
                     } else {
                         val reProj = projectRealEstateEquity(
                             marketValueToday = h.propertyMarketValueUsd * safeFx,
@@ -1017,13 +1111,15 @@ object PortfolioCalculator {
                             annualAppreciationRate = h.projectedAnnualRate,
                             mortgageAnnualInterestRate = h.mortgageAnnualInterestRate,
                             monthlyMortgagePayment = h.mortgageMonthlyPaymentUsd * safeFx,
-                            months = totalMonths
+                            months = totalMonths,
+                            stabilizationEnabled = realEstateStabilizationEnabled,
+                            stabilizationCapMultiple = h.propertyCountry.stabilizationCapMultiple
                         )
                         if (reProj.remainingMortgage <= 0.01) {
                             val payoffYear = startDate.plusMonths((reProj.payoffMonth ?: totalMonths).toLong()).year
-                            "${h.propertyCountry.shortLabel} $ratePctLabel · Paid off $payoffYear"
+                            "${h.propertyCountry.shortLabel} $ratePctLabel$capNote · Paid off $payoffYear"
                         } else {
-                            "${h.propertyCountry.shortLabel} $ratePctLabel · Amortizing"
+                            "${h.propertyCountry.shortLabel} $ratePctLabel$capNote · Amortizing"
                         }
                     }
                 }
@@ -1064,6 +1160,15 @@ object PortfolioCalculator {
                     effectiveEquityAnnualRate(row.annualRate, horizon.years.toDouble(), equityMeanReversionEnabled)
                 row.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled ->
                     cryptoHalvingConfig.netCycleMultiplier.pow(1.0 / cryptoHalvingConfig.cycleLengthYears) - 1.0
+                row.assetClass == AssetClass.REAL_ESTATE -> {
+                    val capMult = holdingById[row.holdingId]?.propertyCountry?.stabilizationCapMultiple ?: 2.25
+                    effectiveRealEstateMarginalRate(
+                        annualAppreciationRate = row.annualRate,
+                        years = horizon.years.toDouble(),
+                        stabilizationEnabled = realEstateStabilizationEnabled,
+                        stabilizationCapMultiple = capMult
+                    )
+                }
                 else -> row.annualRate
             }
             row.projectedValueDisplay * effectiveRate.coerceAtLeast(0.0)
@@ -1087,6 +1192,184 @@ object PortfolioCalculator {
             assetRows = futureRows,
             excludedRealEstateCount = excludedRealEstateCount
         )
+    }
+
+    data class HoldingDisplayGroup(
+        val symbol: String,
+        val assetClass: AssetClass,
+        val primaryHolding: AssetHolding?,
+        val vestingTranches: List<AssetHolding>
+    ) {
+        val isVestingGroup: Boolean
+            get() = vestingTranches.isNotEmpty() && (primaryHolding != null || vestingTranches.size > 1)
+
+        val totalNetVestingShares: Double
+            get() = vestingTranches.sumOf { it.effectiveQuantity }
+
+        val totalCombinedShares: Double
+            get() = (primaryHolding?.effectiveQuantity ?: 0.0) + totalNetVestingShares
+    }
+
+    data class ForecastAssetGroup(
+        val symbol: String,
+        val assetClass: AssetClass,
+        val primaryRow: AssetForecastRow?,
+        val vestingRows: List<AssetForecastRow>
+    ) {
+        val isGrouped: Boolean
+            get() = vestingRows.isNotEmpty() && (primaryRow != null || vestingRows.size > 1)
+
+        val totalCurrentDisplay: Double
+            get() = (primaryRow?.currentValueDisplay ?: 0.0) + vestingRows.sumOf { it.currentValueDisplay }
+
+        val totalProjectedDisplay: Double
+            get() = (primaryRow?.projectedValueDisplay ?: 0.0) + vestingRows.sumOf { it.projectedValueDisplay }
+
+        val totalProjectedGainDisplay: Double
+            get() = (primaryRow?.projectedGainDisplay ?: 0.0) + vestingRows.sumOf { it.projectedGainDisplay }
+
+        val totalFutureWeightPercent: Double
+            get() = (primaryRow?.futureWeightPercent ?: 0.0) + vestingRows.sumOf { it.futureWeightPercent }
+    }
+
+    /**
+     * Groups equity holdings (vested + unvested tranches) sharing the same ticker together and orders
+     * all vesting tranches ascending by vesting date (earliest vesting date first). Non-equity holdings
+     * remain individual items in their original order.
+     */
+    fun groupHoldingsForDisplay(holdings: List<AssetHolding>): List<HoldingDisplayGroup> {
+        val equityBySymbol = LinkedHashMap<String, MutableList<AssetHolding>>()
+        val orderedKeys = mutableListOf<Any>() // Either "EQ:<SYMBOL>" or AssetHolding for non-equity
+
+        for (h in holdings) {
+            if (h.assetClass == AssetClass.STOCK_ETF) {
+                val sym = h.symbol.trim().uppercase(Locale.US)
+                val list = equityBySymbol.getOrPut(sym) {
+                    orderedKeys.add("EQ:$sym")
+                    mutableListOf()
+                }
+                list.add(h)
+            } else {
+                orderedKeys.add(h)
+            }
+        }
+
+        val result = mutableListOf<HoldingDisplayGroup>()
+        for (entry in orderedKeys) {
+            if (entry is String && entry.startsWith("EQ:")) {
+                val sym = entry.removePrefix("EQ:")
+                val items = equityBySymbol[sym].orEmpty()
+                val vested = items.filter { !it.isUnvestedEquity }
+                val vestingSorted = items
+                    .filter { it.isUnvestedEquity }
+                    .sortedWith(compareBy<AssetHolding>({ it.vestingEpochDay ?: Long.MAX_VALUE }, { it.id }))
+
+                if (vested.size <= 1) {
+                    result.add(
+                        HoldingDisplayGroup(
+                            symbol = sym,
+                            assetClass = AssetClass.STOCK_ETF,
+                            primaryHolding = vested.firstOrNull(),
+                            vestingTranches = vestingSorted
+                        )
+                    )
+                } else {
+                    // Rare case of multiple vested rows for the same symbol: attach vesting tranches to first
+                    result.add(
+                        HoldingDisplayGroup(
+                            symbol = sym,
+                            assetClass = AssetClass.STOCK_ETF,
+                            primaryHolding = vested.first(),
+                            vestingTranches = vestingSorted
+                        )
+                    )
+                    vested.drop(1).forEach { extra ->
+                        result.add(
+                            HoldingDisplayGroup(
+                                symbol = extra.symbol,
+                                assetClass = extra.assetClass,
+                                primaryHolding = extra,
+                                vestingTranches = emptyList()
+                            )
+                        )
+                    }
+                }
+            } else if (entry is AssetHolding) {
+                result.add(
+                    HoldingDisplayGroup(
+                        symbol = entry.symbol,
+                        assetClass = entry.assetClass,
+                        primaryHolding = entry,
+                        vestingTranches = emptyList()
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    /**
+     * Groups Forecast breakdown rows for the same equity ticker (vested + vesting tranches) together,
+     * orders vesting tranches ascending by vesting date, and ranks top-level groups by combined
+     * projected value descending.
+     */
+    fun groupForecastRowsForDisplay(rows: List<AssetForecastRow>): List<ForecastAssetGroup> {
+        val equityBySymbol = LinkedHashMap<String, MutableList<AssetForecastRow>>()
+        val groups = mutableListOf<ForecastAssetGroup>()
+
+        for (row in rows) {
+            if (row.assetClass == AssetClass.STOCK_ETF) {
+                val sym = row.symbol.trim().uppercase(Locale.US)
+                equityBySymbol.getOrPut(sym) { mutableListOf() }.add(row)
+            } else {
+                groups.add(
+                    ForecastAssetGroup(
+                        symbol = row.symbol,
+                        assetClass = row.assetClass,
+                        primaryRow = row,
+                        vestingRows = emptyList()
+                    )
+                )
+            }
+        }
+
+        for ((sym, symRows) in equityBySymbol) {
+            val vested = symRows.filter { !it.isVesting }
+            val vestingSorted = symRows
+                .filter { it.isVesting }
+                .sortedWith(compareBy<AssetForecastRow>({ it.vestingEpochDay ?: Long.MAX_VALUE }, { it.holdingId }))
+            if (vested.size <= 1) {
+                groups.add(
+                    ForecastAssetGroup(
+                        symbol = sym,
+                        assetClass = AssetClass.STOCK_ETF,
+                        primaryRow = vested.firstOrNull(),
+                        vestingRows = vestingSorted
+                    )
+                )
+            } else {
+                groups.add(
+                    ForecastAssetGroup(
+                        symbol = sym,
+                        assetClass = AssetClass.STOCK_ETF,
+                        primaryRow = vested.first(),
+                        vestingRows = vestingSorted
+                    )
+                )
+                vested.drop(1).forEach { extra ->
+                    groups.add(
+                        ForecastAssetGroup(
+                            symbol = extra.symbol,
+                            assetClass = extra.assetClass,
+                            primaryRow = extra,
+                            vestingRows = emptyList()
+                        )
+                    )
+                }
+            }
+        }
+
+        return groups.sortedByDescending { it.totalProjectedDisplay }
     }
 
     private fun findPriceOnOrBefore(sorted: List<DailyCloseRecord>, epochDay: Long): Double? {

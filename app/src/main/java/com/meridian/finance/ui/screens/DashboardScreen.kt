@@ -488,7 +488,7 @@ fun DashboardScreen(
                             text = "ASSET",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1.35f)
+                            modifier = Modifier.weight(1.25f)
                         )
                         Text(
                             text = "PRICE / 24H",
@@ -502,7 +502,7 @@ fun DashboardScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(1.1f)
+                            modifier = Modifier.weight(1.25f)
                         )
                     }
 
@@ -521,13 +521,22 @@ fun DashboardScreen(
                     }
                 }
 
-                if (uiState.portfolioStats.excludedVestingCount > 0) {
+                if (uiState.portfolioStats.excludedVestingCount > 0 || uiState.portfolioStats.excludedRealEstateCount > 0) {
                     Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.5f))
                     Spacer(modifier = Modifier.height(8.dp))
-                    val count = uiState.portfolioStats.excludedVestingCount
+                    val notes = buildList {
+                        val vestCount = uiState.portfolioStats.excludedVestingCount
+                        if (vestCount > 0) {
+                            add("$vestCount vesting equity ${if (vestCount == 1) "grant" else "grants"} excluded")
+                        }
+                        val reCount = uiState.portfolioStats.excludedRealEstateCount
+                        if (reCount > 0) {
+                            add("$reCount real estate ${if (reCount == 1) "property" else "properties"} excluded")
+                        }
+                    }
                     Text(
-                        text = "$count vesting equity ${if (count == 1) "grant" else "grants"} excluded from total · toggle in Profile",
+                        text = "${notes.joinToString(" · ")} from Dashboard · toggle in Profile",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -949,7 +958,7 @@ private fun AssetBreakdownRow(
     ) {
         // Asset symbol & quantity
         Row(
-            modifier = Modifier.weight(1.35f),
+            modifier = Modifier.weight(1.25f),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -1014,17 +1023,23 @@ private fun AssetBreakdownRow(
         }
 
         // Unit price (or property market value) & 24h change
+        val unitText = if (holding.isRealEstate) {
+            Formatters.formatWholeCurrency(valuation.unitPriceDisplay, currency, hidden = hidden)
+        } else {
+            Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false)
+        }
+        val unitStyle = if (unitText.length >= 13) {
+            MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+        } else {
+            MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+        }
         Column(
             modifier = Modifier.weight(1.0f),
             horizontalAlignment = Alignment.End
         ) {
             Text(
-                text = if (holding.isRealEstate) {
-                    Formatters.formatCompactCurrency(valuation.unitPriceDisplay, currency, hidden = hidden)
-                } else {
-                    Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false)
-                },
-                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                text = unitText,
+                style = unitStyle,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1041,14 +1056,20 @@ private fun AssetBreakdownRow(
             )
         }
 
-        // Total value (or net property equity) & portfolio weight
+        // Total value (or net property equity) & portfolio weight — consistent full currency format
+        val totalText = Formatters.formatCurrency(valuation.totalValueDisplay, currency, hidden = hidden)
+        val totalStyle = if (totalText.length >= 14) {
+            MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+        } else {
+            MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum")
+        }
         Column(
-            modifier = Modifier.weight(1.1f),
+            modifier = Modifier.weight(1.25f),
             horizontalAlignment = Alignment.End
         ) {
             Text(
-                text = Formatters.formatCompactCurrency(valuation.totalValueDisplay, currency, hidden = hidden),
-                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                text = totalText,
+                style = totalStyle,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,

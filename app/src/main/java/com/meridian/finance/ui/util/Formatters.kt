@@ -33,6 +33,29 @@ object Formatters {
         return "$sign${currency.symbol}${nf.format(absVal)}"
     }
 
+    fun formatWholeCurrency(
+        amount: Double,
+        currency: CurrencyCode,
+        hidden: Boolean = false,
+        signed: Boolean = false
+    ): String {
+        if (hidden) return "${currency.symbol}••••••"
+        val sign = when {
+            signed && amount > 0.4 -> "+"
+            amount < -0.4 -> "-"
+            else -> ""
+        }
+        val absVal = abs(amount)
+        if (absVal >= 1_000_000_000.0) {
+            return "$sign${currency.symbol}${String.format(Locale.US, "%.2fB", absVal / 1_000_000_000.0)}"
+        }
+        val nf = NumberFormat.getNumberInstance(Locale.US).apply {
+            minimumFractionDigits = 0
+            maximumFractionDigits = 0
+        }
+        return "$sign${currency.symbol}${nf.format(absVal)}"
+    }
+
     fun formatCompactCurrency(
         amount: Double,
         currency: CurrencyCode,
