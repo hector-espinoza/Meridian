@@ -577,6 +577,56 @@ class MeridianViewModel(
         }
     }
 
+    fun createEncryptedBackupBytes(
+        passphrase: CharArray,
+        onResult: (Result<ByteArray>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val snapshotHoldings = repository.getHoldingsSnapshot()
+                val snapshotPrefs = uiState.value.preferences
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    com.meridian.finance.security.EncryptedBackupManager.encryptBackup(
+                        holdings = snapshotHoldings,
+                        preferences = snapshotPrefs,
+                        passphrase = passphrase
+                    )
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    fun restoreEncryptedBackup(
+        encryptedBytes: ByteArray,
+        passphrase: CharArray,
+        replaceExisting: Boolean,
+        onResult: (Result<Int>) -> Unit
+    ) {
+        viewModelScope.launch {
+            isSyncingEod.value = true
+            val result = runCatching {
+                val restored = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    com.meridian.finance.security.EncryptedBackupManager.decryptBackup(
+                        encryptedBytes = encryptedBytes,
+                        passphrase = passphrase
+                    )
+                }
+                preferencesRepository.restoreFromBackup(restored.preferences)
+                repository.restoreHoldingsFromBackup(
+                    restoredHoldings = restored.holdings,
+                    replaceExisting = replaceExisting
+                )
+            }
+            isSyncingEod.value = false
+            result.onSuccess { count ->
+                val verb = if (replaceExisting) "Restored" else "Merged"
+                showStatus("$verb $count holdings from encrypted backup")
+            }
+            onResult(result)
+        }
+    }
+
     fun showNotice(message: String) {
         showStatus(message)
     }

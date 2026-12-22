@@ -350,7 +350,10 @@ private fun MeridianAppShell(
                         onChangeVaultPin = viewModel::changeVaultPin,
                         onLockVaultNow = viewModel::lockVaultNow,
                         onScreenPrivacyChanged = viewModel::setScreenPrivacy,
-                        onAutoLockSecondsChanged = viewModel::setAutoLockSeconds
+                        onAutoLockSecondsChanged = viewModel::setAutoLockSeconds,
+                        onCreateEncryptedBackup = viewModel::createEncryptedBackupBytes,
+                        onRestoreEncryptedBackup = viewModel::restoreEncryptedBackup,
+                        onShowNotice = viewModel::showNotice
                     )
                 }
             }

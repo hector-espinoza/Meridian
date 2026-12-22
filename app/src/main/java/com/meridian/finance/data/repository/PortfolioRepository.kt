@@ -101,6 +101,30 @@ class PortfolioRepository(
         currentDao()?.deleteAssetById(id)
     }
 
+    suspend fun getHoldingsSnapshot(): List<AssetHolding> {
+        return currentDao()?.getAssetsOnce()?.map { it.toDomain() }.orEmpty()
+    }
+
+    suspend fun restoreHoldingsFromBackup(
+        restoredHoldings: List<AssetHolding>,
+        replaceExisting: Boolean
+    ): Int {
+        val dao = currentDao() ?: return 0
+        if (replaceExisting) {
+            dao.deleteAllAssets()
+            dao.clearAllSnapshots()
+            liveStore.clearLiveData()
+        }
+        val entities = restoredHoldings.map { AssetEntity.fromDomain(it.copy(id = 0L)) }
+        if (entities.isNotEmpty()) {
+            dao.insertAssets(entities)
+        }
+        processMaturedVestingEquity()
+        syncClosedMarketEodSnapshots(forceFullHistory = true)
+        refreshLiveMarketData()
+        return entities.size
+    }
+
     suspend fun clearAllHoldings() {
         val dao = currentDao() ?: return
         dao.deleteAllAssets()
