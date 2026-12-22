@@ -6,6 +6,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.meridian.finance.security.EnvelopeCryptoEngine
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 @Database(
@@ -13,7 +14,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AssetEntity::class,
         DailyMarketSnapshotEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MeridianDatabase : RoomDatabase() {
@@ -31,6 +32,21 @@ abstract class MeridianDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE assets ADD COLUMN isVesting INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE assets ADD COLUMN vestingEpochDay INTEGER")
                 db.execSQL("ALTER TABLE assets ADD COLUMN taxWithholdingPercent REAL NOT NULL DEFAULT 0.35")
+            }
+        }
+
+        /**
+         * Lossless schema upgrade from v2 -> v3 adding Real Estate country, address,
+         * ownership/mortgage balance, monthly payment, and mortgage APR columns.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE assets ADD COLUMN propertyCountry TEXT NOT NULL DEFAULT 'US'")
+                db.execSQL("ALTER TABLE assets ADD COLUMN propertyAddress TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE assets ADD COLUMN isMortgaged INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE assets ADD COLUMN mortgageBalanceUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE assets ADD COLUMN mortgageMonthlyPaymentUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE assets ADD COLUMN mortgageAnnualInterestRate REAL NOT NULL DEFAULT 0.065")
             }
         }
 
@@ -57,12 +73,14 @@ abstract class MeridianDatabase : RoomDatabase() {
                 context.applicationContext,
                 MeridianDatabase::class.java,
                 DB_NAME
-            ).addMigrations(MIGRATION_1_2)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
 
             if (passphrase != null) {
                 ensureSqlCipherLoaded()
-                // SupportOpenHelperFactory clears the byte array it receives, so pass a dedicated copy
-                builder.openHelperFactory(SupportOpenHelperFactory(passphrase.copyOf()))
+                // Derive exact ASCII hex key bytes matching SqlCipherMigrator's ATTACH KEY '...'.
+                // SupportOpenHelperFactory clears the byte array it receives, so pass a fresh copy.
+                val keyBytes = EnvelopeCryptoEngine.toSqlCipherKeyBytes(passphrase)
+                builder.openHelperFactory(SupportOpenHelperFactory(keyBytes))
             }
             return builder.build()
         }

@@ -18,6 +18,8 @@ import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.ForecastSummary
 import com.meridian.finance.domain.model.PortfolioStats
+import com.meridian.finance.domain.model.PropertyCountry
+import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.TickerSuggestion
 import com.meridian.finance.domain.model.TimeRange
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
 import javax.crypto.Cipher
 
 data class MeridianUiState(
@@ -63,6 +66,7 @@ data class MeridianUiState(
     val monthlyContributionDisplay: Double = 0.0,
     val forecastSummary: ForecastSummary = ForecastSummary(
         horizon = ForecastHorizon.Y5,
+        targetYear = LocalDate.now().year + ForecastHorizon.Y5.years,
         currentTotalDisplay = 0.0,
         projectedBaseDisplay = 0.0,
         projectedConservativeDisplay = 0.0,
@@ -95,11 +99,23 @@ data class MeridianUiState(
         } ?: valuations
 }
 
+data class AssetDetailUiState(
+    val valuation: AssetValuation,
+    val selectedRange: TimeRange,
+    val chartSeries: List<ChartPoint>,
+    val periodChangeDisplay: Double,
+    val periodChangePercent: Double,
+    val fxRateFromUsd: Double,
+    val activeCurrency: CurrencyCode,
+    val hideBalances: Boolean
+)
+
 data class AssetLookupUiState(
     val isSearching: Boolean = false,
     val isFetchingProjection: Boolean = false,
     val suggestions: List<TickerSuggestion> = emptyList(),
     val lastLookup: AssetLookupResult? = null,
+    val lastRealEstateLookup: RealEstateLookupResult? = null,
     val error: String? = null
 )
 
@@ -128,6 +144,9 @@ class MeridianViewModel(
     private val selectedClassFilter = MutableStateFlow<AssetClass?>(null)
     private val forecastHorizon = MutableStateFlow(ForecastHorizon.Y5)
     private val monthlyContribution = MutableStateFlow(0.0)
+
+    private val detailHoldingId = MutableStateFlow<Long?>(null)
+    private val detailTimeRange = MutableStateFlow(TimeRange.M1)
 
     private val isRefreshingLive = MutableStateFlow(false)
     private val isSyncingEod = MutableStateFlow(false)
@@ -218,6 +237,7 @@ class MeridianViewModel(
             monthlyContributionDisplay = sel.monthlyContribution,
             now = now,
             includeVestingInForecast = prefs.includeVestingInForecast,
+            includeRealEstateInForecast = prefs.includeRealEstateInForecast,
             equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
             cryptoHalvingConfig = prefs.cryptoHalvingConfig
         )
@@ -246,6 +266,55 @@ class MeridianViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = MeridianUiState()
+    )
+
+    val assetDetailState: StateFlow<AssetDetailUiState?> = combine(
+        combine(detailHoldingId, detailTimeRange) { id, range -> Pair(id, range) },
+        preferencesRepository.preferences,
+        repository.holdings,
+        repository.eodSnapshotsBySymbol,
+        liveMarketFlow
+    ) { selection, prefs, holdings, eodMap, live ->
+        val (holdingId, range) = selection
+        if (holdingId == null) return@combine null
+        val holding = holdings.firstOrNull { it.id == holdingId } ?: return@combine null
+        val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
+        val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
+        val allValuations = PortfolioCalculator.buildValuations(
+            holdings = holdings,
+            liveQuotes = live.quotes,
+            fxRateFromUsd = activeFxRate,
+            includeVesting = true
+        )
+        val valuation = allValuations.firstOrNull { it.holding.id == holdingId } ?: return@combine null
+        val series = PortfolioCalculator.buildSingleAssetHistoricalSeries(
+            holding = holding,
+            eodHistoryBySymbol = eodMap,
+            liveQuotes = live.quotes,
+            intradayBySymbol = live.intraday,
+            range = range,
+            fxRateFromUsd = activeFxRate,
+            now = Instant.now()
+        )
+        val firstVal = series.firstOrNull()?.value ?: valuation.totalValueDisplay
+        val lastVal = series.lastOrNull()?.value ?: valuation.totalValueDisplay
+        val delta = lastVal - firstVal
+        val deltaPct = if (firstVal > 0.0) (delta / firstVal) * 100.0 else 0.0
+
+        AssetDetailUiState(
+            valuation = valuation,
+            selectedRange = range,
+            chartSeries = series,
+            periodChangeDisplay = delta,
+            periodChangePercent = deltaPct,
+            fxRateFromUsd = activeFxRate,
+            activeCurrency = prefs.activeCurrency,
+            hideBalances = prefs.hideBalances
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = null
     )
 
     init {
@@ -417,12 +486,32 @@ class MeridianViewModel(
         viewModelScope.launch { preferencesRepository.setLiveRefreshSeconds(seconds) }
     }
 
+    fun openAssetDetail(holdingId: Long) {
+        detailTimeRange.value = selectedRange.value
+        detailHoldingId.value = holdingId
+    }
+
+    fun closeAssetDetail() {
+        detailHoldingId.value = null
+    }
+
+    fun selectDetailTimeRange(range: TimeRange) {
+        detailTimeRange.value = range
+        if (range.isEphemeralLive) {
+            refreshLiveQuotes()
+        }
+    }
+
     fun setIncludeVestingInDashboard(include: Boolean) {
         viewModelScope.launch { preferencesRepository.setIncludeVestingInDashboard(include) }
     }
 
     fun setIncludeVestingInForecast(include: Boolean) {
         viewModelScope.launch { preferencesRepository.setIncludeVestingInForecast(include) }
+    }
+
+    fun setIncludeRealEstateInForecast(include: Boolean) {
+        viewModelScope.launch { preferencesRepository.setIncludeRealEstateInForecast(include) }
     }
 
     fun setEquityMeanReversionEnabled(enabled: Boolean) {
@@ -467,6 +556,27 @@ class MeridianViewModel(
                 } else {
                     null
                 }
+            )
+            onResult(result)
+        }
+    }
+
+    fun lookupRealEstateValuation(
+        address: String,
+        country: PropertyCountry,
+        onResult: (RealEstateLookupResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            _lookupState.value = _lookupState.value.copy(
+                isFetchingProjection = true,
+                suggestions = emptyList(),
+                error = null
+            )
+            val result = repository.lookupRealEstateValuation(address, country)
+            _lookupState.value = _lookupState.value.copy(
+                isFetchingProjection = false,
+                lastRealEstateLookup = result,
+                error = null
             )
             onResult(result)
         }

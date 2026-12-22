@@ -9,6 +9,7 @@ import com.meridian.finance.domain.model.DailyCloseRecord
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.IntradayPoint
 import com.meridian.finance.domain.model.LiveQuote
+import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.TimeRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -457,5 +458,207 @@ class PortfolioCalculatorTest {
         // Peak during 2028-2029 inside the 5Y window should reach ~3x today's floor ($300k)
         val maxVal = forecast.series.maxOf { it.value }
         assertEquals(300_000.0, maxVal, 1_500.0)
+    }
+
+    @Test
+    fun realEstate_ownedVsMortgagedEquityAndTotalAssets() {
+        val ownedMx = AssetHolding(
+            id = 10L,
+            symbol = "MX-CDMX",
+            name = "Condesa Apartment",
+            assetClass = AssetClass.REAL_ESTATE,
+            quantity = 1.0,
+            projectedAnnualRate = 0.065,
+            rateSource = PropertyCountry.MX.appreciationSource,
+            manualUnitPriceUsd = 300_000.0,
+            lastClosePriceUsd = 300_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 1L,
+            propertyCountry = PropertyCountry.MX,
+            isMortgaged = false
+        )
+        val mortgagedUs = AssetHolding(
+            id = 11L,
+            symbol = "RE-78701",
+            name = "Austin Home",
+            assetClass = AssetClass.REAL_ESTATE,
+            quantity = 1.0,
+            projectedAnnualRate = 0.045,
+            rateSource = PropertyCountry.US.appreciationSource,
+            manualUnitPriceUsd = 500_000.0,
+            lastClosePriceUsd = 500_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 2L,
+            propertyCountry = PropertyCountry.US,
+            isMortgaged = true,
+            mortgageBalanceUsd = 320_000.0,
+            mortgageMonthlyPaymentUsd = 2_400.0,
+            mortgageAnnualInterestRate = 0.065
+        )
+
+        val valuations = PortfolioCalculator.buildValuations(
+            holdings = listOf(ownedMx, mortgagedUs),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0
+        )
+        assertEquals(2, valuations.size)
+
+        val mxVal = valuations.first { it.holding.symbol == "MX-CDMX" }
+        val usVal = valuations.first { it.holding.symbol == "RE-78701" }
+        // Fully owned: full $300k counts
+        assertEquals(300_000.0, mxVal.totalValueUsd, 0.01)
+        // Mortgaged: net equity = $500k - $320k = $180k
+        assertEquals(180_000.0, usVal.totalValueUsd, 0.01)
+        // Total assets = $480k
+        assertEquals(480_000.0, valuations.sumOf { it.totalValueUsd }, 0.01)
+    }
+
+    @Test
+    fun realEstate_mortgageAmortizationAndForecastToggle() {
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        val house = AssetHolding(
+            id = 20L,
+            symbol = "RE-HOME",
+            name = "Austin Residence",
+            assetClass = AssetClass.REAL_ESTATE,
+            quantity = 1.0,
+            projectedAnnualRate = 0.045,
+            rateSource = PropertyCountry.US.appreciationSource,
+            manualUnitPriceUsd = 450_000.0,
+            lastClosePriceUsd = 450_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 1L,
+            propertyCountry = PropertyCountry.US,
+            isMortgaged = true,
+            mortgageBalanceUsd = 270_000.0,
+            mortgageMonthlyPaymentUsd = 2_200.0,
+            mortgageAnnualInterestRate = 0.06
+        )
+
+        // Direct 10-year amortization check: property grows at 4.5%/yr & mortgage shrinks monthly
+        val proj10Y = PortfolioCalculator.projectRealEstateEquity(
+            marketValueToday = 450_000.0,
+            mortgageBalanceToday = 270_000.0,
+            annualAppreciationRate = 0.045,
+            mortgageAnnualInterestRate = 0.06,
+            monthlyMortgagePayment = 2_200.0,
+            months = 120
+        )
+        assertTrue(proj10Y.projectedPropertyValue > 690_000.0)
+        assertTrue(proj10Y.remainingMortgage < 140_000.0)
+        assertEquals(proj10Y.projectedPropertyValue - proj10Y.remainingMortgage, proj10Y.projectedEquity, 0.01)
+
+        // Over 30 years mortgage is fully paid off -> remainingMortgage == 0
+        val proj30Y = PortfolioCalculator.projectRealEstateEquity(
+            marketValueToday = 450_000.0,
+            mortgageBalanceToday = 270_000.0,
+            annualAppreciationRate = 0.045,
+            mortgageAnnualInterestRate = 0.06,
+            monthlyMortgagePayment = 2_200.0,
+            months = 360
+        )
+        assertEquals(0.0, proj30Y.remainingMortgage, 0.01)
+        assertNotNull(proj30Y.payoffMonth)
+        assertEquals(proj30Y.projectedPropertyValue, proj30Y.projectedEquity, 0.01)
+
+        // Forecast toggle ON includes property equity; toggle OFF excludes it cleanly
+        val holdings = sampleHoldings() + house
+        val included = PortfolioCalculator.buildForecast(
+            holdings = holdings,
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y10,
+            now = now,
+            includeRealEstateInForecast = true
+        )
+        val excluded = PortfolioCalculator.buildForecast(
+            holdings = holdings,
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y10,
+            now = now,
+            includeRealEstateInForecast = false
+        )
+        assertEquals(0, included.excludedRealEstateCount)
+        assertEquals(1, excluded.excludedRealEstateCount)
+        assertTrue(included.assetRows.any { it.symbol == "RE-HOME" })
+        assertFalse(excluded.assetRows.any { it.symbol == "RE-HOME" })
+        assertTrue(included.projectedBaseDisplay > excluded.projectedBaseDisplay + 400_000.0)
+    }
+
+    @Test
+    fun singleAssetHistoricalSeries_worksForEquitiesAndRealEstate() {
+        val now = ZonedDateTime.of(2026, 6, 16, 15, 0, 0, 0, nyZone).toInstant()
+        val today = LocalDate.of(2026, 6, 16)
+        val voo = sampleHoldings().first()
+        val house = AssetHolding(
+            id = 30L,
+            symbol = "RE-US",
+            name = "Home",
+            assetClass = AssetClass.REAL_ESTATE,
+            quantity = 1.0,
+            projectedAnnualRate = 0.045,
+            rateSource = PropertyCountry.US.appreciationSource,
+            manualUnitPriceUsd = 400_000.0,
+            lastClosePriceUsd = 400_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 1L,
+            propertyCountry = PropertyCountry.US,
+            isMortgaged = true,
+            mortgageBalanceUsd = 200_000.0,
+            mortgageMonthlyPaymentUsd = 1_800.0,
+            mortgageAnnualInterestRate = 0.06
+        )
+        val eod = (365 downTo 1 step 5).map { daysAgo ->
+            DailyCloseRecord(
+                symbol = "VOO",
+                epochDay = today.minusDays(daysAgo.toLong()).toEpochDay(),
+                closePriceUsd = 450.0 + ((365 - daysAgo) * 0.14)
+            )
+        }
+
+        TimeRange.entries.forEach { range ->
+            val vooSeries = PortfolioCalculator.buildSingleAssetHistoricalSeries(
+                holding = voo,
+                eodHistoryBySymbol = mapOf("VOO" to eod),
+                liveQuotes = emptyMap(),
+                intradayBySymbol = emptyMap(),
+                range = range,
+                fxRateFromUsd = 1.0,
+                now = now
+            )
+            assertTrue("Expected >= 2 VOO points for ${range.label}", vooSeries.size >= 2)
+
+            val reSeries = PortfolioCalculator.buildSingleAssetHistoricalSeries(
+                holding = house,
+                eodHistoryBySymbol = emptyMap(),
+                liveQuotes = emptyMap(),
+                intradayBySymbol = emptyMap(),
+                range = range,
+                fxRateFromUsd = 1.0,
+                now = now
+            )
+            assertTrue("Expected >= 2 Real Estate points for ${range.label}", reSeries.size >= 2)
+            assertEquals(200_000.0, reSeries.last().value, 50.0)
+        }
+    }
+
+    @Test
+    fun forecastHorizons_includeAllEightRequestedOptionsAndTargetYear() {
+        assertEquals(
+            listOf("1Y", "2Y", "3Y", "4Y", "5Y", "10Y", "20Y", "30Y"),
+            ForecastHorizon.entries.map { it.label }
+        )
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        ForecastHorizon.entries.forEach { horizon ->
+            val summary = PortfolioCalculator.buildForecast(
+                holdings = sampleHoldings(),
+                liveQuotes = emptyMap(),
+                fxRateFromUsd = 1.0,
+                horizon = horizon,
+                now = now
+            )
+            assertEquals(2026 + horizon.years, summary.targetYear)
+        }
     }
 }

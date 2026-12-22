@@ -41,6 +41,7 @@ class PreferencesRepository(private val context: Context) {
 
         val INCLUDE_VESTING_DASHBOARD = booleanPreferencesKey("include_vesting_dashboard")
         val INCLUDE_VESTING_FORECAST = booleanPreferencesKey("include_vesting_forecast")
+        val INCLUDE_REAL_ESTATE_FORECAST = booleanPreferencesKey("include_real_estate_forecast")
         val EQUITY_MEAN_REVERSION = booleanPreferencesKey("equity_mean_reversion")
 
         val CRYPTO_HALVING_ENABLED = booleanPreferencesKey("crypto_halving_enabled")
@@ -82,6 +83,7 @@ class PreferencesRepository(private val context: Context) {
             lastEodSyncMarketDate = prefs[Keys.LAST_EOD_SYNC_MARKET_DATE] ?: "",
             includeVestingInDashboard = prefs[Keys.INCLUDE_VESTING_DASHBOARD] ?: false,
             includeVestingInForecast = prefs[Keys.INCLUDE_VESTING_FORECAST] ?: true,
+            includeRealEstateInForecast = prefs[Keys.INCLUDE_REAL_ESTATE_FORECAST] ?: true,
             equityMeanReversionEnabled = prefs[Keys.EQUITY_MEAN_REVERSION] ?: true,
             cryptoHalvingConfig = halving
         )
@@ -128,6 +130,10 @@ class PreferencesRepository(private val context: Context) {
         context.meridianDataStore.edit { it[Keys.INCLUDE_VESTING_FORECAST] = include }
     }
 
+    suspend fun setIncludeRealEstateInForecast(include: Boolean) {
+        context.meridianDataStore.edit { it[Keys.INCLUDE_REAL_ESTATE_FORECAST] = include }
+    }
+
     suspend fun setEquityMeanReversionEnabled(enabled: Boolean) {
         context.meridianDataStore.edit { it[Keys.EQUITY_MEAN_REVERSION] = enabled }
     }
@@ -154,6 +160,7 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.HIDE_BALANCES] = restored.hideBalances
             it[Keys.INCLUDE_VESTING_DASHBOARD] = restored.includeVestingInDashboard
             it[Keys.INCLUDE_VESTING_FORECAST] = restored.includeVestingInForecast
+            it[Keys.INCLUDE_REAL_ESTATE_FORECAST] = restored.includeRealEstateInForecast
             it[Keys.EQUITY_MEAN_REVERSION] = restored.equityMeanReversionEnabled
             val cfg = restored.cryptoHalvingConfig
             it[Keys.CRYPTO_HALVING_ENABLED] = cfg.enabled

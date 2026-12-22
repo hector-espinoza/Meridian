@@ -11,6 +11,8 @@ import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.DailyCloseRecord
+import com.meridian.finance.domain.model.PropertyCountry
+import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.TickerSuggestion
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -59,6 +61,11 @@ class PortfolioRepository(
 
     suspend fun lookupAssetAndProjection(symbol: String, assetClass: AssetClass): AssetLookupResult =
         apiClient.lookupAssetAndProjection(symbol, assetClass)
+
+    suspend fun lookupRealEstateValuation(
+        address: String,
+        country: PropertyCountry
+    ): RealEstateLookupResult = apiClient.lookupRealEstateValuation(address, country)
 
     suspend fun addOrUpdateHolding(holding: AssetHolding): Long {
         val dao = currentDao() ?: return 0L

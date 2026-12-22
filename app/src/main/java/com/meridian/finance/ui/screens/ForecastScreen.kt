@@ -46,6 +46,8 @@ import com.meridian.finance.ui.components.CurrencyConversionBar
 import com.meridian.finance.ui.components.SleekCard
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -68,6 +70,9 @@ fun ForecastScreen(
         mutableStateOf<ChartPoint?>(null)
     }
 
+    val displayedYear = scrubbedPoint?.let {
+        Instant.ofEpochMilli(it.timestampEpochMs).atZone(ZoneId.of("America/New_York")).year
+    } ?: forecast.targetYear
     val displayedValue = scrubbedPoint?.value ?: forecast.projectedBaseDisplay
     val displayedLow = scrubbedPoint?.lowBand ?: forecast.projectedConservativeDisplay
     val displayedHigh = scrubbedPoint?.highBand ?: forecast.projectedOptimisticDisplay
@@ -104,8 +109,14 @@ fun ForecastScreen(
                 } else {
                     "Crypto CAGR"
                 }
+                val hasRealEstate = uiState.holdings.any { it.isRealEstate }
+                val reLabel = if (hasRealEstate) {
+                    if (prefs.includeRealEstateInForecast) " · Real Estate on" else " · Real Estate off"
+                } else {
+                    ""
+                }
                 Text(
-                    text = "$eqLabel · $crLabel",
+                    text = "$eqLabel · $crLabel$reLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -178,18 +189,20 @@ fun ForecastScreen(
                     )
                 }
 
-                if (forecast.series.size >= 2) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Range: ${
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (forecast.series.size >= 2) {
+                        "Year: $displayedYear · Range: ${
                             Formatters.formatCompactCurrency(displayedLow, currency, hidden)
                         } – ${
                             Formatters.formatCompactCurrency(displayedHigh, currency, hidden)
-                        }",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                        }"
+                    } else {
+                        "Year: $displayedYear"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -199,7 +212,7 @@ fun ForecastScreen(
                     height = 208.dp,
                     showConfidenceBand = true,
                     showLivePulse = false,
-                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.includeVestingInForecast}_${prefs.cryptoHalvingConfig}",
+                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.includeVestingInForecast}_${prefs.includeRealEstateInForecast}_${prefs.cryptoHalvingConfig}",
                     onScrubPointChanged = { scrubbedPoint = it }
                 )
 
@@ -401,6 +414,18 @@ fun ForecastScreen(
                             HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.6f))
                         }
                     }
+                }
+
+                if (forecast.excludedRealEstateCount > 0) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val count = forecast.excludedRealEstateCount
+                    Text(
+                        text = "$count real estate ${if (count == 1) "property" else "properties"} excluded from forecast · toggle in Profile",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

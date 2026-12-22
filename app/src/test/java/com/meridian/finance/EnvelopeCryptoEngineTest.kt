@@ -176,4 +176,15 @@ class EnvelopeCryptoEngineTest {
         val escaped = com.meridian.finance.security.SqlCipherMigrator.escapeSqlString("/data/user/0/o'connor/db.tmp")
         assertEquals("/data/user/0/o''connor/db.tmp", escaped)
     }
+
+    @Test
+    fun sqlCipherPassphraseAndKeyBytes_matchExactlyBetweenMigratorAndSupportFactory() {
+        val dek = EnvelopeCryptoEngine.generateRandomDek()
+        val passphrase = EnvelopeCryptoEngine.toSqlCipherPassphrase(dek)
+        val keyBytes = EnvelopeCryptoEngine.toSqlCipherKeyBytes(dek)
+
+        assertEquals(64, passphrase.length)
+        assertTrue(passphrase.all { it in '0'..'9' || it in 'a'..'f' })
+        assertArrayEquals(passphrase.toByteArray(java.nio.charset.StandardCharsets.US_ASCII), keyBytes)
+    }
 }

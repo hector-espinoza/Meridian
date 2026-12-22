@@ -5,6 +5,7 @@ import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.UserPreferences
 import com.meridian.finance.security.EncryptedBackupManager
@@ -47,6 +48,25 @@ class EncryptedBackupManagerTest {
             lastClosePriceUsd = 95_000.0,
             lastCloseEpochDay = LocalDate.of(2026, 12, 21).toEpochDay(),
             createdAtEpochMs = 200L
+        ),
+        AssetHolding(
+            id = 3L,
+            symbol = "MX-CDMX",
+            name = "Polanco Condo",
+            assetClass = AssetClass.REAL_ESTATE,
+            quantity = 1.0,
+            projectedAnnualRate = 0.065,
+            rateSource = "Mexico residential index avg (SHF)",
+            manualUnitPriceUsd = 350_000.0,
+            lastClosePriceUsd = 350_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 300L,
+            propertyCountry = PropertyCountry.MX,
+            propertyAddress = "Polanco, CDMX 11560",
+            isMortgaged = true,
+            mortgageBalanceUsd = 180_000.0,
+            mortgageMonthlyPaymentUsd = 1_950.0,
+            mortgageAnnualInterestRate = 0.105
         )
     )
 
@@ -58,6 +78,7 @@ class EncryptedBackupManagerTest {
         hideBalances = true,
         includeVestingInDashboard = true,
         includeVestingInForecast = true,
+        includeRealEstateInForecast = false,
         equityMeanReversionEnabled = false,
         cryptoHalvingConfig = CryptoHalvingConfig(
             enabled = true,
@@ -87,21 +108,34 @@ class EncryptedBackupManagerTest {
         val rawText = String(encrypted, StandardCharsets.UTF_8)
         assertFalse(rawText.contains("AMZN"))
         assertFalse(rawText.contains("BTC-USD"))
+        assertFalse(rawText.contains("Polanco"))
 
         val decryptPass = "Meridian-Vault-2026!".toCharArray()
         val restored = EncryptedBackupManager.decryptBackup(encrypted, decryptPass)
         assertTrue(decryptPass.all { it == '\u0000' })
 
-        assertEquals(2, restored.holdings.size)
+        assertEquals(3, restored.holdings.size)
         val amzn = restored.holdings.first { it.symbol == "AMZN" }
         assertTrue(amzn.isUnvestedEquity)
         assertEquals(100.0, amzn.quantity, 0.001)
         assertEquals(0.35, amzn.taxWithholdingPercent, 0.0001)
         assertEquals(LocalDate.of(2027, 6, 15).toEpochDay(), amzn.vestingEpochDay)
 
+        val prop = restored.holdings.first { it.symbol == "MX-CDMX" }
+        assertTrue(prop.isRealEstate)
+        assertEquals(PropertyCountry.MX, prop.propertyCountry)
+        assertEquals("Polanco, CDMX 11560", prop.propertyAddress)
+        assertTrue(prop.isMortgaged)
+        assertEquals(350_000.0, prop.propertyMarketValueUsd, 0.01)
+        assertEquals(180_000.0, prop.mortgageBalanceUsd, 0.01)
+        assertEquals(1_950.0, prop.mortgageMonthlyPaymentUsd, 0.01)
+        assertEquals(0.105, prop.mortgageAnnualInterestRate, 0.0001)
+        assertEquals(170_000.0, prop.currentEquityUsd, 0.01)
+
         assertEquals(AccentPalette.NORDIC_SAPPHIRE, restored.preferences.accentPalette)
         assertEquals(CurrencyCode.EUR, restored.preferences.targetCurrency)
         assertTrue(restored.preferences.includeVestingInDashboard)
+        assertFalse(restored.preferences.includeRealEstateInForecast)
         assertFalse(restored.preferences.equityMeanReversionEnabled)
         assertEquals(3.5, restored.preferences.cryptoHalvingConfig.bullPeakMultiplier, 0.001)
         assertEquals(0.45, restored.preferences.cryptoHalvingConfig.drawdownPercent, 0.001)
