@@ -43,7 +43,7 @@ abstract class MeridianDatabase : RoomDatabase() {
                 context.applicationContext,
                 MeridianDatabase::class.java,
                 DB_NAME
-            ).fallbackToDestructiveMigration()
+            ).fallbackToDestructiveMigration(dropAllTables = true)
 
             if (passphrase != null) {
                 ensureSqlCipherLoaded()

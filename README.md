@@ -9,8 +9,8 @@
 
 ## Target Platform
 
-- **Platform:** Android Native (`minSdk 26` / Android 8.0 Oreo → `targetSdk 35` / Android 15)
-- **Language & UI:** Kotlin 2.0, Jetpack Compose, Material 3 (Dark-first Obsidian Emerald + Light/System + 5 palettes including Material You on Android 12+)
+- **Platform:** Android Native (`minSdk 26` / Android 8.0 Oreo → `compileSdk/targetSdk 37`)
+- **Language & UI:** Kotlin 2.4, AGP 9.5 (built-in Kotlin), Jetpack Compose, Material 3 (Dark-first Obsidian Emerald + Light/System + 5 palettes including Material You on Android 12+)
 - **Hardware Security Targets:**
   - **Android Keystore TEE** (API 26+) and **StrongBox** (API 28+, opportunistic with automatic TEE fallback)
   - **Class 3 Strong Biometrics** (`BiometricManager.Authenticators.BIOMETRIC_STRONG` — fingerprint / Class 3 3D face)
