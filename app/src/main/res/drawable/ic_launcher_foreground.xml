@@ -6,75 +6,75 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Left vault hinges (inside 66dp safe zone) -->
+    <!-- Outer circular armored vault door body (well within Android's 66dp safe circle) -->
     <path
-        android:fillColor="#334556"
-        android:pathData="M24,36 L29,36 L29,44 L24,44 Q23,44 23,43 L23,37 Q23,36 24,36 Z" />
-    <path
-        android:fillColor="#334556"
-        android:pathData="M24,64 L29,64 L29,72 L24,72 Q23,72 23,71 L23,65 Q23,64 24,64 Z" />
-
-    <!-- Right emerald-tipped locking bolts -->
-    <path
-        android:fillColor="#10B981"
-        android:pathData="M79,40 L84,40 Q85,40 85,41 L85,45 Q85,46 84,46 L79,46 Z" />
-    <path
-        android:fillColor="#10B981"
-        android:pathData="M79,62 L84,62 Q85,62 85,63 L85,67 Q85,68 84,68 L79,68 Z" />
-
-    <!-- Armored rounded-square vault door chassis -->
-    <path
-        android:pathData="M34,27 L74,27 Q81,27 81,34 L81,74 Q81,81 74,81 L34,81 Q27,81 27,74 L27,34 Q27,27 34,27 Z"
-        android:strokeColor="#3E5266"
-        android:strokeWidth="2">
+        android:pathData="M54,25 A29,29 0 1,1 53.99,25 Z"
+        android:strokeColor="#465C72"
+        android:strokeWidth="2.2">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:endX="81"
-                android:endY="81"
-                android:startX="27"
-                android:startY="27"
+                android:endX="78"
+                android:endY="78"
+                android:startX="30"
+                android:startY="30"
                 android:type="linear">
-                <item android:color="#22303E" android:offset="0.0" />
-                <item android:color="#141E28" android:offset="0.55" />
-                <item android:color="#0E151D" android:offset="1.0" />
+                <item android:color="#263646" android:offset="0.0" />
+                <item android:color="#16202B" android:offset="0.55" />
+                <item android:color="#0D141C" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Recessed circular vault chamber -->
+    <!-- 4 cardinal emerald locking bolts integrated into the circular bezel -->
     <path
-        android:fillColor="#0B1117"
-        android:pathData="M54,34 A20,20 0 1,1 53.99,34 Z"
-        android:strokeColor="#2C3E4F"
+        android:fillColor="#00000000"
+        android:pathData="M54,26.8 L54,30.2 M54,77.8 L54,81.2 M26.8,54 L30.2,54 M77.8,54 L81.2,54"
+        android:strokeColor="#10B981"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.4" />
+
+    <!-- 4 diagonal steel locking lugs around the circular rim -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M35.2,35.2 L37.3,37.3 M72.8,35.2 L70.7,37.3 M35.2,72.8 L37.3,70.7 M72.8,72.8 L70.7,70.7"
+        android:strokeColor="#526980"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.6" />
+
+    <!-- Recessed circular dial chamber -->
+    <path
+        android:fillColor="#0A1016"
+        android:pathData="M54,32.5 A21.5,21.5 0 1,1 53.99,32.5 Z"
+        android:strokeColor="#2E4154"
         android:strokeWidth="1.6" />
 
-    <!-- Cardinal precision dial ticks (emerald) -->
+    <!-- Precision dial ticks inside chamber -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,36.5 L54,39.2 M54,68.8 L54,71.5 M36.5,54 L39.2,54 M68.8,54 L71.5,54"
+        android:pathData="M54,35.2 L54,38.0 M54,70.0 L54,72.8 M35.2,54 L38.0,54 M70.0,54 L72.8,54"
         android:strokeColor="#34D399"
         android:strokeLineCap="round"
-        android:strokeWidth="1.7" />
+        android:strokeWidth="1.6" />
 
-    <!-- Outer emerald vault locking wheel -->
+    <!-- Signature circular emerald vault locking wheel -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,41.5 A12.5,12.5 0 1,1 53.99,41.5 Z"
+        android:pathData="M54,40.5 A13.5,13.5 0 1,1 53.99,40.5 Z"
         android:strokeColor="#10B981"
-        android:strokeWidth="3.2" />
+        android:strokeWidth="3.3" />
 
     <!-- Four diagonal vault wheel spokes -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M45.2,45.2 L50.1,50.1 M62.8,45.2 L57.9,50.1 M45.2,62.8 L50.1,57.9 M62.8,62.8 L57.9,57.9"
+        android:pathData="M44.5,44.5 L50.0,50.0 M63.5,44.5 L58.0,50.0 M44.5,63.5 L50.0,58.0 M63.5,63.5 L58.0,58.0"
         android:strokeColor="#10B981"
         android:strokeLineCap="round"
         android:strokeWidth="3.2" />
 
     <!-- Central vault spindle hub -->
     <path
-        android:fillColor="#101B24"
-        android:pathData="M54,48.5 A5.5,5.5 0 1,1 53.99,48.5 Z"
+        android:fillColor="#111D27"
+        android:pathData="M54,48.4 A5.6,5.6 0 1,1 53.99,48.4 Z"
         android:strokeColor="#34D399"
         android:strokeWidth="2.1" />
 

@@ -5,29 +5,32 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Vault door frame outline -->
+    <!-- Circular vault door outer ring -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M34,27 L74,27 Q81,27 81,34 L81,74 Q81,81 74,81 L34,81 Q27,81 27,74 L27,34 Q27,27 34,27 Z"
+        android:pathData="M54,25.5 A28.5,28.5 0 1,1 53.99,25.5 Z"
         android:strokeColor="#FFFFFF"
         android:strokeWidth="3.2" />
 
-    <!-- Right locking bolts -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M81,40 L85,40 L85,46 L81,46 Z M81,62 L85,62 L85,68 L81,68 Z" />
-
-    <!-- Vault locking wheel ring -->
+    <!-- 4 cardinal locking bolt ticks -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,41 A13,13 0 1,1 53.99,41 Z"
+        android:pathData="M54,27.5 L54,32.0 M54,76.0 L54,80.5 M27.5,54 L32.0,54 M76.0,54 L80.5,54"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+
+    <!-- Circular vault locking wheel -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,40 A14,14 0 1,1 53.99,40 Z"
         android:strokeColor="#FFFFFF"
         android:strokeWidth="3.4" />
 
-    <!-- Four diagonal spokes -->
+    <!-- Four diagonal wheel spokes -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M44.8,44.8 L50,50 M63.2,44.8 L58,50 M44.8,63.2 L50,58 M63.2,63.2 L58,58"
+        android:pathData="M44.2,44.2 L50.0,50.0 M63.8,44.2 L58.0,50.0 M44.2,63.8 L50.0,58.0 M63.8,63.8 L58.0,58.0"
         android:strokeColor="#FFFFFF"
         android:strokeLineCap="round"
         android:strokeWidth="3.2" />
@@ -35,5 +38,5 @@
     <!-- Central lock hub -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,49.5 A4.5,4.5 0 1,1 53.99,49.5 Z" />
+        android:pathData="M54,49.4 A4.6,4.6 0 1,1 53.99,49.4 Z" />
 </vector>
