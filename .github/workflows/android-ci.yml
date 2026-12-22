@@ -47,7 +47,7 @@ jobs:
 
       - name: Upload test & Lint reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-and-lint-reports
           retention-days: 14
@@ -57,7 +57,7 @@ jobs:
             app/build/reports/lint-results-debug.xml
 
       - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: meridian-debug-apk
           retention-days: 14
