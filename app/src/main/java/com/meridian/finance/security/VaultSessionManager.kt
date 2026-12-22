@@ -326,8 +326,8 @@ class VaultSessionManager(
         }
     }
 
-    suspend fun lockNow() = lockMutex.withLock {
-        if (!metadataStore.getConfigOnce().encryptionEnabled) return
+    suspend fun lockNow(): Unit = lockMutex.withLock {
+        if (!metadataStore.getConfigOnce().encryptionEnabled) return@withLock
         withContext(Dispatchers.IO) {
             _activeDatabase.value?.close()
             _activeDatabase.value = null
