@@ -1,5 +1,8 @@
 package com.meridian.finance.security
 
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.Arrays
 import java.util.Base64
@@ -14,7 +17,8 @@ data class WrappedPinSlot(
     val saltBase64: String,
     val iterations: Int,
     val ivBase64: String,
-    val ciphertextBase64: String
+    val ciphertextBase64: String,
+    val hardwarePeppered: Boolean = false
 )
 
 data class WrappedBiometricSlot(
@@ -25,8 +29,9 @@ data class WrappedBiometricSlot(
 /**
  * Pure JVM Envelope Encryption engine:
  * - Random 256-bit DEK encrypts the SQLCipher Room database.
- * - PIN slot derives a 256-bit KEK via PBKDF2WithHmacSHA256 (210,000 iterations + 128-bit salt)
- *   and wraps the DEK with AES-256-GCM.
+ * - PIN slot optionally mixes the PIN + salt with a non-exportable AndroidKeyStore HMAC-SHA256
+ *   hardware pepper (defeating offline GPU brute-forcing of 6-digit PINs), derives a 256-bit KEK
+ *   via PBKDF2WithHmacSHA256 (210,000 iterations), and wraps the DEK with AES-256-GCM.
  * - Biometric slot wraps the SAME DEK using a hardware-backed AndroidKeyStore Cipher unlocked
  *   only via BiometricPrompt.CryptoObject.
  *
@@ -60,9 +65,16 @@ object EnvelopeCryptoEngine {
     fun deriveKekFromPin(
         pin: CharArray,
         salt: ByteArray,
-        iterations: Int = DEFAULT_PBKDF2_ITERATIONS
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        hardwareHmac: ((ByteArray) -> ByteArray)? = null
     ): SecretKey {
-        val spec = PBEKeySpec(pin, salt, iterations, DEK_BYTES * 8)
+        val kdfInputChars: CharArray = if (hardwareHmac != null) {
+            deriveHardwarePepperedChars(pin, salt, hardwareHmac)
+        } else {
+            pin.copyOf()
+        }
+
+        val spec = PBEKeySpec(kdfInputChars, salt, iterations, DEK_BYTES * 8)
         return try {
             val factory = SecretKeyFactory.getInstance(KDF_ALGORITHM)
             val keyBytes = factory.generateSecret(spec).encoded
@@ -73,17 +85,19 @@ object EnvelopeCryptoEngine {
             }
         } finally {
             spec.clearPassword()
+            zeroize(kdfInputChars)
         }
     }
 
     fun wrapDekWithPin(
         dek: ByteArray,
         pin: CharArray,
-        iterations: Int = DEFAULT_PBKDF2_ITERATIONS
+        iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
+        hardwareHmac: ((ByteArray) -> ByteArray)? = null
     ): WrappedPinSlot {
         val salt = generateSalt()
         val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
-        val kek = deriveKekFromPin(pin, salt, iterations)
+        val kek = deriveKekFromPin(pin, salt, iterations, hardwareHmac)
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
         val ciphertext = cipher.doFinal(dek)
@@ -91,19 +105,29 @@ object EnvelopeCryptoEngine {
             saltBase64 = encodeBase64(salt),
             iterations = iterations,
             ivBase64 = encodeBase64(iv),
-            ciphertextBase64 = encodeBase64(ciphertext)
+            ciphertextBase64 = encodeBase64(ciphertext),
+            hardwarePeppered = hardwareHmac != null
         )
     }
 
     /**
-     * Unwraps the DEK from the PIN slot. Throws AEADBadTagException if the PIN is incorrect
-     * or if the stored slot ciphertext/IV has been tampered with.
+     * Unwraps the DEK from the PIN slot. Throws AEADBadTagException if the PIN is incorrect,
+     * the hardware pepper does not match, or the stored ciphertext/IV was tampered with.
      */
-    fun unwrapDekWithPin(slot: WrappedPinSlot, pin: CharArray): ByteArray {
+    fun unwrapDekWithPin(
+        slot: WrappedPinSlot,
+        pin: CharArray,
+        hardwareHmac: ((ByteArray) -> ByteArray)? = null
+    ): ByteArray {
         val salt = decodeBase64(slot.saltBase64)
         val iv = decodeBase64(slot.ivBase64)
         val ciphertext = decodeBase64(slot.ciphertextBase64)
-        val kek = deriveKekFromPin(pin, salt, slot.iterations)
+        val effectiveHmac = if (slot.hardwarePeppered) {
+            requireNotNull(hardwareHmac) { "Hardware pepper key required to unwrap this PIN slot" }
+        } else {
+            null
+        }
+        val kek = deriveKekFromPin(pin, salt, slot.iterations, effectiveHmac)
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
         return cipher.doFinal(ciphertext)
@@ -154,6 +178,43 @@ object EnvelopeCryptoEngine {
             failedAttempts == 7 -> 120L
             else -> 300L
         }
+    }
+
+    private fun deriveHardwarePepperedChars(
+        pin: CharArray,
+        salt: ByteArray,
+        hardwareHmac: (ByteArray) -> ByteArray
+    ): CharArray {
+        val encodedPin: ByteBuffer = StandardCharsets.UTF_8.encode(CharBuffer.wrap(pin))
+        val pinBytes = ByteArray(encodedPin.remaining()).also { encodedPin.get(it) }
+        val combined = ByteArray(pinBytes.size + salt.size)
+        System.arraycopy(pinBytes, 0, combined, 0, pinBytes.size)
+        System.arraycopy(salt, 0, combined, pinBytes.size, salt.size)
+
+        var macBytes: ByteArray? = null
+        return try {
+            macBytes = hardwareHmac(combined)
+            bytesToHexChars(macBytes)
+        } finally {
+            zeroize(pinBytes)
+            zeroize(combined)
+            zeroize(macBytes)
+            if (encodedPin.hasArray()) zeroize(encodedPin.array())
+        }
+    }
+
+    private fun bytesToHexChars(bytes: ByteArray): CharArray {
+        val hexDigits = charArrayOf(
+            '0', '1', '2', '3', '4', '5', '6', '7',
+            '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+        )
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = hexDigits[v ushr 4]
+            out[i * 2 + 1] = hexDigits[v and 0x0F]
+        }
+        return out
     }
 
     fun zeroize(bytes: ByteArray?) {

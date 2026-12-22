@@ -128,4 +128,52 @@ class EnvelopeCryptoEngineTest {
         assertEquals("2y", PortfolioRepository.selectBackfillRange(gapDays = 500, hasExistingHistory = true, forceFullHistory = false))
         assertEquals("5y", PortfolioRepository.selectBackfillRange(gapDays = 900, hasExistingHistory = true, forceFullHistory = false))
     }
+
+    @Test
+    fun hardwarePepper_blocksOfflineUnwrapWithoutMatchingDeviceKey() {
+        val dek = EnvelopeCryptoEngine.generateRandomDek()
+        val deviceKey = KeyGenerator.getInstance("HmacSHA256").apply { init(256) }.generateKey()
+        val attackerKey = KeyGenerator.getInstance("HmacSHA256").apply { init(256) }.generateKey()
+
+        fun hmacWith(key: javax.crypto.SecretKey): (ByteArray) -> ByteArray = { data ->
+            javax.crypto.Mac.getInstance("HmacSHA256").run {
+                init(key)
+                doFinal(data)
+            }
+        }
+
+        val slot = EnvelopeCryptoEngine.wrapDekWithPin(
+            dek = dek,
+            pin = "482910".toCharArray(),
+            iterations = 10_000,
+            hardwareHmac = hmacWith(deviceKey)
+        )
+        assertTrue(slot.hardwarePeppered)
+
+        // Succeeds with correct PIN + same device hardware HMAC key
+        val unwrapped = EnvelopeCryptoEngine.unwrapDekWithPin(
+            slot = slot,
+            pin = "482910".toCharArray(),
+            hardwareHmac = hmacWith(deviceKey)
+        )
+        assertArrayEquals(dek, unwrapped)
+
+        // Even with the CORRECT PIN, a different/missing hardware key cannot unwrap off-device
+        try {
+            EnvelopeCryptoEngine.unwrapDekWithPin(
+                slot = slot,
+                pin = "482910".toCharArray(),
+                hardwareHmac = hmacWith(attackerKey)
+            )
+            fail("Expected AEADBadTagException when hardware pepper does not match")
+        } catch (_: AEADBadTagException) {
+            // Expected offline brute-force defense
+        }
+    }
+
+    @Test
+    fun sqlCipherMigrator_escapesSingleQuotesDefensively() {
+        val escaped = com.meridian.finance.security.SqlCipherMigrator.escapeSqlString("/data/user/0/o'connor/db.tmp")
+        assertEquals("/data/user/0/o''connor/db.tmp", escaped)
+    }
 }

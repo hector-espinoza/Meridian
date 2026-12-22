@@ -44,6 +44,7 @@ class VaultMetadataStore(private val context: Context) {
         val PIN_ITERATIONS = intPreferencesKey("pin_iterations")
         val PIN_IV = stringPreferencesKey("pin_iv")
         val PIN_CIPHERTEXT = stringPreferencesKey("pin_ciphertext")
+        val PIN_HARDWARE_PEPPERED = booleanPreferencesKey("pin_hardware_peppered")
 
         val BIO_IV = stringPreferencesKey("bio_iv")
         val BIO_CIPHERTEXT = stringPreferencesKey("bio_ciphertext")
@@ -63,7 +64,8 @@ class VaultMetadataStore(private val context: Context) {
                 saltBase64 = pinSalt,
                 iterations = prefs[Keys.PIN_ITERATIONS] ?: EnvelopeCryptoEngine.DEFAULT_PBKDF2_ITERATIONS,
                 ivBase64 = pinIv,
-                ciphertextBase64 = pinCipher
+                ciphertextBase64 = pinCipher,
+                hardwarePeppered = prefs[Keys.PIN_HARDWARE_PEPPERED] ?: false
             )
         } else {
             null
@@ -99,6 +101,7 @@ class VaultMetadataStore(private val context: Context) {
             prefs[Keys.PIN_ITERATIONS] = pinSlot.iterations
             prefs[Keys.PIN_IV] = pinSlot.ivBase64
             prefs[Keys.PIN_CIPHERTEXT] = pinSlot.ciphertextBase64
+            prefs[Keys.PIN_HARDWARE_PEPPERED] = pinSlot.hardwarePeppered
             prefs[Keys.SCREEN_PRIVACY] = screenPrivacy
             prefs[Keys.FAILED_ATTEMPTS] = 0
             prefs[Keys.LOCKOUT_UNTIL_MS] = 0L
@@ -111,6 +114,7 @@ class VaultMetadataStore(private val context: Context) {
             prefs[Keys.PIN_ITERATIONS] = pinSlot.iterations
             prefs[Keys.PIN_IV] = pinSlot.ivBase64
             prefs[Keys.PIN_CIPHERTEXT] = pinSlot.ciphertextBase64
+            prefs[Keys.PIN_HARDWARE_PEPPERED] = pinSlot.hardwarePeppered
             prefs[Keys.FAILED_ATTEMPTS] = 0
             prefs[Keys.LOCKOUT_UNTIL_MS] = 0L
         }
@@ -146,6 +150,7 @@ class VaultMetadataStore(private val context: Context) {
             prefs.remove(Keys.PIN_ITERATIONS)
             prefs.remove(Keys.PIN_IV)
             prefs.remove(Keys.PIN_CIPHERTEXT)
+            prefs.remove(Keys.PIN_HARDWARE_PEPPERED)
             prefs.remove(Keys.BIO_IV)
             prefs.remove(Keys.BIO_CIPHERTEXT)
         }

@@ -29,8 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.meridian.finance.security.EnvelopeCryptoEngine
 import com.meridian.finance.security.VaultSessionState
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import kotlinx.coroutines.delay
@@ -53,8 +56,32 @@ fun VaultLockScreen(
     modifier: Modifier = Modifier
 ) {
     val extended = LocalMeridianColors.current
-    var enteredPin by remember { mutableStateOf("") }
+    // Store typed digits in a mutable CharArray (never an immutable String) and zeroize on submit/dispose
+    val pinBuffer = remember { CharArray(6) }
+    var pinLength by remember { mutableIntStateOf(0) }
     var autoPrompted by remember { mutableStateOf(false) }
+
+    fun clearPinBuffer() {
+        EnvelopeCryptoEngine.zeroize(pinBuffer)
+        pinLength = 0
+    }
+
+    fun appendDigit(digit: Char) {
+        if (pinLength < 6) {
+            pinBuffer[pinLength] = digit
+            val nextLen = pinLength + 1
+            pinLength = nextLen
+            if (nextLen == 6) {
+                val submission = pinBuffer.copyOf()
+                clearPinBuffer()
+                onSubmitPin(submission)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { EnvelopeCryptoEngine.zeroize(pinBuffer) }
+    }
 
     val canUseBiometric = vaultState.config.biometricEnabled &&
         !vaultState.config.biometricInvalidated &&
@@ -70,7 +97,7 @@ fun VaultLockScreen(
 
     LaunchedEffect(vaultState.errorMessage) {
         if (vaultState.errorMessage != null) {
-            enteredPin = ""
+            clearPinBuffer()
         }
     }
 
@@ -132,7 +159,7 @@ fun VaultLockScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 repeat(6) { index ->
-                    val filled = index < enteredPin.length
+                    val filled = index < pinLength
                     val dotColor by animateColorAsState(
                         targetValue = if (filled) {
                             MaterialTheme.colorScheme.primary
@@ -184,9 +211,9 @@ fun VaultLockScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val rows = listOf(
-                listOf("1", "2", "3"),
-                listOf("4", "5", "6"),
-                listOf("7", "8", "9")
+                listOf('1', '2', '3'),
+                listOf('4', '5', '6'),
+                listOf('7', '8', '9')
             )
             rows.forEach { digits ->
                 Row(
@@ -195,17 +222,9 @@ fun VaultLockScreen(
                 ) {
                     digits.forEach { digit ->
                         KeypadDigitButton(
-                            label = digit,
+                            label = digit.toString(),
                             enabled = !vaultState.isBusy,
-                            onClick = {
-                                if (enteredPin.length < 6) {
-                                    val next = enteredPin + digit
-                                    enteredPin = next
-                                    if (next.length == 6) {
-                                        onSubmitPin(next.toCharArray())
-                                    }
-                                }
-                            }
+                            onClick = { appendDigit(digit) }
                         )
                     }
                 }
@@ -239,30 +258,25 @@ fun VaultLockScreen(
                 KeypadDigitButton(
                     label = "0",
                     enabled = !vaultState.isBusy,
-                    onClick = {
-                        if (enteredPin.length < 6) {
-                            val next = enteredPin + "0"
-                            enteredPin = next
-                            if (next.length == 6) {
-                                onSubmitPin(next.toCharArray())
-                            }
-                        }
-                    }
+                    onClick = { appendDigit('0') }
                 )
 
                 Box(
                     modifier = Modifier
                         .size(70.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = enteredPin.isNotEmpty() && !vaultState.isBusy) {
-                            enteredPin = enteredPin.dropLast(1)
+                        .clickable(enabled = pinLength > 0 && !vaultState.isBusy) {
+                            if (pinLength > 0) {
+                                pinLength -= 1
+                                pinBuffer[pinLength] = '\u0000'
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Backspace,
                         contentDescription = "Delete digit",
-                        tint = if (enteredPin.isNotEmpty()) {
+                        tint = if (pinLength > 0) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
@@ -280,7 +294,7 @@ fun VaultLockScreen(
             border = BorderStroke(1.dp, extended.cardBorder)
         ) {
             Text(
-                text = "SQLCipher AES-256 · PBKDF2 + AndroidKeyStore",
+                text = "SQLCipher AES-256 · Hardware-Peppered PBKDF2",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)

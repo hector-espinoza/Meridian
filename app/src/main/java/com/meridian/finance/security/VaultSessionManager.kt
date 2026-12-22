@@ -45,6 +45,7 @@ class VaultSessionManager(
     private val context: Context,
     private val metadataStore: VaultMetadataStore,
     val biometricManager: BiometricKeystoreManager,
+    private val hardwarePepperManager: HardwarePepperManager,
     private val liveMemoryStore: LiveMarketMemoryStore
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -99,14 +100,18 @@ class VaultSessionManager(
 
     /**
      * Enables full SQLCipher encryption by generating a random 256-bit DEK, wrapping it
-     * under a PBKDF2-derived KEK from [pin], and atomically migrating the existing Room DB.
+     * under a hardware-peppered PBKDF2 KEK derived from [pin], and atomically migrating Room.
      */
     suspend fun enableEncryptionWithPin(pin: CharArray): Result<Unit> = lockMutex.withLock {
         _sessionState.update { it.copy(isBusy = true, errorMessage = null) }
         return try {
             val dek = EnvelopeCryptoEngine.generateRandomDek()
             val pinSlot = withContext(Dispatchers.Default) {
-                EnvelopeCryptoEngine.wrapDekWithPin(dek, pin)
+                EnvelopeCryptoEngine.wrapDekWithPin(
+                    dek = dek,
+                    pin = pin,
+                    hardwareHmac = hardwarePepperManager::computeHardwareHmac
+                )
             }
 
             // Close plaintext DB before atomic SQLCipher migration
@@ -148,7 +153,11 @@ class VaultSessionManager(
         _sessionState.update { it.copy(isBusy = true, errorMessage = null) }
         return try {
             val dek = withContext(Dispatchers.Default) {
-                EnvelopeCryptoEngine.unwrapDekWithPin(slot, pin)
+                EnvelopeCryptoEngine.unwrapDekWithPin(
+                    slot = slot,
+                    pin = pin,
+                    hardwareHmac = hardwarePepperManager::computeHardwareHmac
+                )
             }
             val db = withContext(Dispatchers.IO) { MeridianDatabase.open(context, dek) }
             // Verify SQLCipher key opens schema cleanly
@@ -235,7 +244,11 @@ class VaultSessionManager(
         val slot = metadataStore.getConfigOnce().pinSlot ?: return false
         return try {
             val candidate = withContext(Dispatchers.Default) {
-                EnvelopeCryptoEngine.unwrapDekWithPin(slot, pin)
+                EnvelopeCryptoEngine.unwrapDekWithPin(
+                    slot = slot,
+                    pin = pin,
+                    hardwareHmac = hardwarePepperManager::computeHardwareHmac
+                )
             }
             EnvelopeCryptoEngine.zeroize(candidate)
             true
@@ -258,7 +271,11 @@ class VaultSessionManager(
                 return Result.failure(IllegalArgumentException("Current PIN is incorrect"))
             }
             val newSlot = withContext(Dispatchers.Default) {
-                EnvelopeCryptoEngine.wrapDekWithPin(dek, newPin)
+                EnvelopeCryptoEngine.wrapDekWithPin(
+                    dek = dek,
+                    pin = newPin,
+                    hardwareHmac = hardwarePepperManager::computeHardwareHmac
+                )
             }
             metadataStore.updatePinSlot(newSlot)
             Result.success(Unit)
@@ -295,6 +312,7 @@ class VaultSessionManager(
             }
 
             biometricManager.deleteKey()
+            hardwarePepperManager.deletePepperKey()
             metadataStore.clearVaultOnDisable()
             clearActiveDek()
 

@@ -31,13 +31,13 @@ Meridian is designed around **zero sensitive credential storage** (no brokerage 
 | Capability | Implementation in Meridian | Why / What It Tests |
 | :--- | :--- | :--- |
 | **Envelope Encryption** | [`EnvelopeCryptoEngine.kt`](app/src/main/java/com/meridian/finance/security/EnvelopeCryptoEngine.kt) | A random 256-bit **DEK** encrypts the database; the DEK is independently wrapped in a **PIN slot** and an optional **Biometric slot**. Rotating a PIN only re-wraps the DEK without re-encrypting the database. |
-| **PIN Key Derivation (KDF)** | `PBKDF2WithHmacSHA256` (210,000 rounds + 128-bit random salt) + `AES/GCM/NoPadding` | Neither the PIN nor a raw hash is stored on disk. Wrong PINs or tampered ciphertexts fail GCM authentication (`AEADBadTagException`), backed by progressive cooldown lockouts after 5 failures. |
+| **PIN Key Derivation (KDF) + Hardware Pepper** | [`HardwarePepperManager.kt`](app/src/main/java/com/meridian/finance/security/HardwarePepperManager.kt) + `PBKDF2WithHmacSHA256` (210,000 rounds + 128-bit salt) + `AES/GCM/NoPadding` | Mixes a non-exportable `AndroidKeyStore` `HmacSHA256` hardware pepper into the 6-digit PIN before PBKDF2 so stolen files cannot be brute-forced offline on GPUs. Wrong PINs fail GCM auth (`AEADBadTagException`) with progressive lockout backoff; lock screen uses a zeroizable `CharArray` buffer instead of immutable `String`s. |
 | **Crypto-Bound Biometrics (AuthN + Encryption)** | [`BiometricKeystoreManager.kt`](app/src/main/java/com/meridian/finance/security/BiometricKeystoreManager.kt) | Binds an `AndroidKeyStore` AES-256-GCM key to `BiometricPrompt.CryptoObject` with `AUTH_BIOMETRIC_STRONG`, per-use authentication (`timeout = 0`), and `setInvalidatedByBiometricEnrollment(true)`. Hardware enforces decryption rather than a bypassable UI boolean. |
 | **Action Authorization (AuthZ)** | [`SecurityDialogs.kt`](app/src/main/java/com/meridian/finance/ui/components/SecurityDialogs.kt) | Requires fresh PIN verification before high-impact actions (decrypting the database, rotating the vault PIN, or wiping encrypted holdings). |
-| **Database Encryption at Rest & Live Migration** | [`MeridianDatabase.kt`](app/src/main/java/com/meridian/finance/data/local/MeridianDatabase.kt) & [`SqlCipherMigrator.kt`](app/src/main/java/com/meridian/finance/security/SqlCipherMigrator.kt) | Uses **SQLCipher (`net.zetetic:sqlcipher-android`)** for full AES-256 SQLite encryption, supporting atomic lossless opt-in/opt-out migration via `sqlcipher_export`. |
+| **Database Encryption at Rest & Live Migration** | [`MeridianDatabase.kt`](app/src/main/java/com/meridian/finance/data/local/MeridianDatabase.kt) & [`SqlCipherMigrator.kt`](app/src/main/java/com/meridian/finance/security/SqlCipherMigrator.kt) | Uses **SQLCipher (`net.zetetic:sqlcipher-android`)** for full AES-256 SQLite encryption, with `PRAGMA wal_checkpoint(TRUNCATE)`, lossless atomic opt-in/opt-out migration (`sqlcipher_export`), and guaranteed temp-file cleanup on error. |
 | **Session Lifecycle & RAM Zeroization** | [`VaultSessionManager.kt`](app/src/main/java/com/meridian/finance/security/VaultSessionManager.kt) | Keeps the unwrapped DEK strictly in RAM while unlocked; locking or exceeding the background auto-lock timeout (`ProcessLifecycleOwner`) closes the SQLCipher DB, zeroes DEK bytes in memory, and clears volatile live market quotes. |
 | **Vault-Aware Sync & 30+ Day Catch-Up** | [`MarketCloseSyncWorker.kt`](app/src/main/java/com/meridian/finance/data/worker/MarketCloseSyncWorker.kt) & [`PortfolioRepository.kt`](app/src/main/java/com/meridian/finance/data/repository/PortfolioRepository.kt) | Background sync never attempts to bypass a locked vault; unlocking after 1 day, 30 days, or months away automatically backfills every missed closed trading day. |
-| **Screen & Backup Hardening** | [`MainActivity.kt`](app/src/main/java/com/meridian/finance/MainActivity.kt) & [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) | Dynamic `WindowManager.LayoutParams.FLAG_SECURE` (blocks screenshots & blanks Recent Apps preview) and `android:allowBackup="false"`. |
+| **Network, Screen & Backup Hardening** | [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml), [`network_security_config.xml`](app/src/main/res/xml/network_security_config.xml), [`data_extraction_rules.xml`](app/src/main/res/xml/data_extraction_rules.xml) | Enforces `usesCleartextTraffic="false"` (HTTPS + system CAs only), `FLAG_SECURE` (blocks screenshots & recents thumbnails), `allowBackup="false"`, and Android 12+ `dataExtractionRules` blocking cloud and device-to-device transfers. |
 
 ---
 
@@ -54,9 +54,10 @@ app/src/main/java/com/meridian/finance/
 │   ├── model/        # Holdings, timeframes, FX, forecast models
 │   └── calculator/   # Market-close boundary math, CAGR, valuations, compound forecasts
 ├── security/
-│   ├── EnvelopeCryptoEngine.kt      # PBKDF2 + AES-256-GCM DEK wrapping & RAM zeroization
+│   ├── EnvelopeCryptoEngine.kt      # Hardware-peppered PBKDF2 + AES-256-GCM DEK wrapping & zeroization
+│   ├── HardwarePepperManager.kt     # Non-exportable AndroidKeyStore HMAC-SHA256 PIN pepper
 │   ├── BiometricKeystoreManager.kt  # AndroidKeyStore StrongBox/TEE + BiometricPrompt.CryptoObject
-│   ├── SqlCipherMigrator.kt         # Lossless plaintext <-> SQLCipher migration
+│   ├── SqlCipherMigrator.kt         # WAL-checkpointed lossless plaintext <-> SQLCipher migration
 │   ├── VaultMetadataStore.kt        # Non-secret wrapped key slots & lockout metadata
 │   └── VaultSessionManager.kt       # DEK session lifecycle, AuthN/AuthZ, auto-lock
 └── ui/

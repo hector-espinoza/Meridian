@@ -10,6 +10,12 @@ import java.io.File
 /**
  * Performs lossless, atomic opt-in and opt-out Room SQLite migrations between plaintext
  * and SQLCipher AES-256 encrypted storage using SQLCipher's native `sqlcipher_export`.
+ *
+ * Security hardening:
+ * - Checkpoints WAL frames (`PRAGMA wal_checkpoint(TRUNCATE)`) before export so no uncommitted
+ *   writes are left behind in `-wal`.
+ * - Escapes SQL string literals in file paths defensively.
+ * - Cleans up temporary migration files on any failure so unencrypted temp artifacts never persist.
  */
 object SqlCipherMigrator {
 
@@ -26,6 +32,7 @@ object SqlCipherMigrator {
         if (tempEncrypted.exists()) tempEncrypted.delete()
 
         val hexKey = EnvelopeCryptoEngine.toSqlCipherHexKey(dek)
+        val escapedPath = escapeSqlString(tempEncrypted.absolutePath)
         val plainDb = SQLiteDatabase.openDatabase(
             dbFile.absolutePath,
             ByteArray(0),
@@ -34,16 +41,25 @@ object SqlCipherMigrator {
             null
         )
         try {
+            checkpointWal(plainDb)
             val userVersion = plainDb.version
-            plainDb.rawExecSQL("ATTACH DATABASE '${tempEncrypted.absolutePath}' AS encrypted KEY \"$hexKey\"")
+            plainDb.rawExecSQL("ATTACH DATABASE '$escapedPath' AS encrypted KEY \"$hexKey\"")
             plainDb.rawExecSQL("SELECT sqlcipher_export('encrypted')")
             plainDb.rawExecSQL("PRAGMA encrypted.user_version = $userVersion")
             plainDb.rawExecSQL("DETACH DATABASE encrypted")
+        } catch (t: Throwable) {
+            tempEncrypted.delete()
+            throw t
         } finally {
             plainDb.close()
         }
 
-        swapDatabaseFile(dbFile, tempEncrypted)
+        try {
+            swapDatabaseFile(dbFile, tempEncrypted)
+        } catch (t: Throwable) {
+            tempEncrypted.delete()
+            throw t
+        }
     }
 
     suspend fun migrateEncryptedToPlaintext(
@@ -58,28 +74,57 @@ object SqlCipherMigrator {
         val tempPlain = File(dbFile.parentFile, "$dbName.plain.tmp")
         if (tempPlain.exists()) tempPlain.delete()
 
-        val encryptedDb = SQLiteDatabase.openDatabase(
-            dbFile.absolutePath,
-            dek.copyOf(),
-            null,
-            SQLiteDatabase.OPEN_READWRITE,
-            null
-        )
+        val escapedPath = escapeSqlString(tempPlain.absolutePath)
+        val dekCopy = dek.copyOf()
+        val encryptedDb = try {
+            SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                dekCopy,
+                null,
+                SQLiteDatabase.OPEN_READWRITE,
+                null
+            )
+        } catch (t: Throwable) {
+            EnvelopeCryptoEngine.zeroize(dekCopy)
+            throw t
+        }
         try {
+            checkpointWal(encryptedDb)
             val userVersion = encryptedDb.version
-            encryptedDb.rawExecSQL("ATTACH DATABASE '${tempPlain.absolutePath}' AS plaintext KEY ''")
+            encryptedDb.rawExecSQL("ATTACH DATABASE '$escapedPath' AS plaintext KEY ''")
             encryptedDb.rawExecSQL("SELECT sqlcipher_export('plaintext')")
             encryptedDb.rawExecSQL("PRAGMA plaintext.user_version = $userVersion")
             encryptedDb.rawExecSQL("DETACH DATABASE plaintext")
+        } catch (t: Throwable) {
+            tempPlain.delete()
+            throw t
         } finally {
             encryptedDb.close()
+            EnvelopeCryptoEngine.zeroize(dekCopy)
         }
 
-        swapDatabaseFile(dbFile, tempPlain)
+        try {
+            swapDatabaseFile(dbFile, tempPlain)
+        } catch (t: Throwable) {
+            tempPlain.delete()
+            throw t
+        }
+    }
+
+    internal fun escapeSqlString(value: String): String = value.replace("'", "''")
+
+    private fun checkpointWal(db: SQLiteDatabase) {
+        runCatching {
+            db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    // Ensure cursor executes the checkpoint pragma
+                    cursor.getInt(0)
+                }
+            }
+        }
     }
 
     private fun swapDatabaseFile(original: File, replacement: File) {
-        // Remove WAL / SHM / journal files before replacing the primary SQLite file
         listOf("-wal", "-shm", "-journal").forEach { suffix ->
             val sidecar = File(original.path + suffix)
             if (sidecar.exists()) sidecar.delete()
@@ -91,7 +136,6 @@ object SqlCipherMigrator {
         if (replacement.renameTo(original)) {
             backup.delete()
         } else {
-            // Rollback safely if rename fails
             backup.renameTo(original)
             error("Failed to swap migrated database into place")
         }

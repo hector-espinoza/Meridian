@@ -10,6 +10,7 @@ import com.meridian.finance.data.repository.LiveMarketMemoryStore
 import com.meridian.finance.data.repository.PortfolioRepository
 import com.meridian.finance.data.worker.MarketCloseSyncWorker
 import com.meridian.finance.security.BiometricKeystoreManager
+import com.meridian.finance.security.HardwarePepperManager
 import com.meridian.finance.security.VaultMetadataStore
 import com.meridian.finance.security.VaultSessionManager
 
@@ -23,6 +24,8 @@ class MeridianApplication : Application() {
         private set
     lateinit var biometricKeystoreManager: BiometricKeystoreManager
         private set
+    lateinit var hardwarePepperManager: HardwarePepperManager
+        private set
     lateinit var vaultSessionManager: VaultSessionManager
         private set
     lateinit var portfolioRepository: PortfolioRepository
@@ -34,10 +37,12 @@ class MeridianApplication : Application() {
         liveMarketMemoryStore = LiveMarketMemoryStore()
         vaultMetadataStore = VaultMetadataStore(this)
         biometricKeystoreManager = BiometricKeystoreManager(this)
+        hardwarePepperManager = HardwarePepperManager()
         vaultSessionManager = VaultSessionManager(
             context = this,
             metadataStore = vaultMetadataStore,
             biometricManager = biometricKeystoreManager,
+            hardwarePepperManager = hardwarePepperManager,
             liveMemoryStore = liveMarketMemoryStore
         )
         portfolioRepository = PortfolioRepository(
