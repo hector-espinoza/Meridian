@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.meridian.finance.domain.model.AccentPalette
+import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.UserPreferences
@@ -36,12 +38,33 @@ class PreferencesRepository(private val context: Context) {
         val SAMPLE_BANNER_DISMISSED = booleanPreferencesKey("sample_banner_dismissed")
         val LAST_EOD_SYNC_EPOCH_MS = longPreferencesKey("last_eod_sync_epoch_ms")
         val LAST_EOD_SYNC_MARKET_DATE = stringPreferencesKey("last_eod_sync_market_date")
+
+        val INCLUDE_VESTING_DASHBOARD = booleanPreferencesKey("include_vesting_dashboard")
+        val INCLUDE_VESTING_FORECAST = booleanPreferencesKey("include_vesting_forecast")
+        val EQUITY_MEAN_REVERSION = booleanPreferencesKey("equity_mean_reversion")
+
+        val CRYPTO_HALVING_ENABLED = booleanPreferencesKey("crypto_halving_enabled")
+        val CRYPTO_HALVING_START_YEAR = intPreferencesKey("crypto_halving_start_year")
+        val CRYPTO_HALVING_START_MONTH = intPreferencesKey("crypto_halving_start_month")
+        val CRYPTO_HALVING_MULTIPLIER = doublePreferencesKey("crypto_halving_multiplier")
+        val CRYPTO_HALVING_PEAK_YEARS = doublePreferencesKey("crypto_halving_peak_years")
+        val CRYPTO_HALVING_DRAWDOWN_PCT = doublePreferencesKey("crypto_halving_drawdown_pct")
+        val CRYPTO_HALVING_FLOOR_YEARS = doublePreferencesKey("crypto_halving_floor_years")
     }
 
     val preferences: Flow<UserPreferences> = context.meridianDataStore.data.map { prefs ->
         val parsedTarget = prefs[Keys.TARGET_CURRENCY]
             ?.let { code -> CurrencyCode.conversionTargets.firstOrNull { it.code == code } }
             ?: CurrencyCode.MXN
+        val halving = CryptoHalvingConfig(
+            enabled = prefs[Keys.CRYPTO_HALVING_ENABLED] ?: true,
+            startYear = (prefs[Keys.CRYPTO_HALVING_START_YEAR] ?: 2024).coerceIn(2012, 2050),
+            startMonth = (prefs[Keys.CRYPTO_HALVING_START_MONTH] ?: 4).coerceIn(1, 12),
+            bullPeakMultiplier = (prefs[Keys.CRYPTO_HALVING_MULTIPLIER] ?: 3.0).coerceIn(1.1, 20.0),
+            peakHoldYears = (prefs[Keys.CRYPTO_HALVING_PEAK_YEARS] ?: 1.0).coerceIn(0.25, 5.0),
+            drawdownPercent = (prefs[Keys.CRYPTO_HALVING_DRAWDOWN_PCT] ?: 0.50).coerceIn(0.05, 0.95),
+            floorHoldYears = (prefs[Keys.CRYPTO_HALVING_FLOOR_YEARS] ?: 3.0).coerceIn(0.25, 8.0)
+        )
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } }
@@ -56,7 +79,11 @@ class PreferencesRepository(private val context: Context) {
             liveRefreshSeconds = prefs[Keys.LIVE_REFRESH_SECONDS] ?: 30,
             sampleBannerDismissed = prefs[Keys.SAMPLE_BANNER_DISMISSED] ?: false,
             lastEodSyncEpochMs = prefs[Keys.LAST_EOD_SYNC_EPOCH_MS] ?: 0L,
-            lastEodSyncMarketDate = prefs[Keys.LAST_EOD_SYNC_MARKET_DATE] ?: ""
+            lastEodSyncMarketDate = prefs[Keys.LAST_EOD_SYNC_MARKET_DATE] ?: "",
+            includeVestingInDashboard = prefs[Keys.INCLUDE_VESTING_DASHBOARD] ?: false,
+            includeVestingInForecast = prefs[Keys.INCLUDE_VESTING_FORECAST] ?: true,
+            equityMeanReversionEnabled = prefs[Keys.EQUITY_MEAN_REVERSION] ?: true,
+            cryptoHalvingConfig = halving
         )
     }
 
@@ -91,6 +118,30 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSampleBannerDismissed(dismissed: Boolean) {
         context.meridianDataStore.edit { it[Keys.SAMPLE_BANNER_DISMISSED] = dismissed }
+    }
+
+    suspend fun setIncludeVestingInDashboard(include: Boolean) {
+        context.meridianDataStore.edit { it[Keys.INCLUDE_VESTING_DASHBOARD] = include }
+    }
+
+    suspend fun setIncludeVestingInForecast(include: Boolean) {
+        context.meridianDataStore.edit { it[Keys.INCLUDE_VESTING_FORECAST] = include }
+    }
+
+    suspend fun setEquityMeanReversionEnabled(enabled: Boolean) {
+        context.meridianDataStore.edit { it[Keys.EQUITY_MEAN_REVERSION] = enabled }
+    }
+
+    suspend fun setCryptoHalvingConfig(config: CryptoHalvingConfig) {
+        context.meridianDataStore.edit {
+            it[Keys.CRYPTO_HALVING_ENABLED] = config.enabled
+            it[Keys.CRYPTO_HALVING_START_YEAR] = config.startYear.coerceIn(2012, 2050)
+            it[Keys.CRYPTO_HALVING_START_MONTH] = config.startMonth.coerceIn(1, 12)
+            it[Keys.CRYPTO_HALVING_MULTIPLIER] = config.bullPeakMultiplier.coerceIn(1.1, 20.0)
+            it[Keys.CRYPTO_HALVING_PEAK_YEARS] = config.peakHoldYears.coerceIn(0.25, 5.0)
+            it[Keys.CRYPTO_HALVING_DRAWDOWN_PCT] = config.drawdownPercent.coerceIn(0.05, 0.95)
+            it[Keys.CRYPTO_HALVING_FLOOR_YEARS] = config.floorHoldYears.coerceIn(0.25, 8.0)
+        }
     }
 
     suspend fun recordEodSync(timestampMs: Long, marketDateIso: String) {

@@ -13,6 +13,7 @@ import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.AssetValuation
 import com.meridian.finance.domain.model.ChartPoint
+import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.ForecastSummary
@@ -182,11 +183,17 @@ class MeridianViewModel(
         val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
         val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
         val now = Instant.now()
+        val excludedVestingCount = if (prefs.includeVestingInDashboard) {
+            0
+        } else {
+            holdings.count { it.isUnvestedEquity }
+        }
 
         val valuations = PortfolioCalculator.buildValuations(
             holdings = holdings,
             liveQuotes = live.quotes,
-            fxRateFromUsd = activeFxRate
+            fxRateFromUsd = activeFxRate,
+            includeVesting = prefs.includeVestingInDashboard
         )
         val series = PortfolioCalculator.buildHistoricalSeries(
             holdings = holdings,
@@ -195,11 +202,13 @@ class MeridianViewModel(
             intradayBySymbol = live.intraday,
             range = sel.range,
             fxRateFromUsd = activeFxRate,
-            now = now
+            now = now,
+            includeVesting = prefs.includeVestingInDashboard
         )
         val stats = PortfolioCalculator.buildPortfolioStats(
             valuations = valuations,
-            chartSeries = series
+            chartSeries = series,
+            excludedVestingCount = excludedVestingCount
         )
         val forecast = PortfolioCalculator.buildForecast(
             holdings = holdings,
@@ -207,7 +216,10 @@ class MeridianViewModel(
             fxRateFromUsd = activeFxRate,
             horizon = sel.horizon,
             monthlyContributionDisplay = sel.monthlyContribution,
-            now = now
+            now = now,
+            includeVestingInForecast = prefs.includeVestingInForecast,
+            equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
+            cryptoHalvingConfig = prefs.cryptoHalvingConfig
         )
 
         MeridianUiState(
@@ -238,9 +250,14 @@ class MeridianViewModel(
 
     init {
         // Every time the DB becomes active (initial launch OR unlocking an encrypted vault after
-        // 1 day or 30+ days away), refresh live RAM quotes and catch up any missed closed trading days.
+        // 1 day or 30+ days away), settle matured equity vests, refresh live RAM quotes, and catch
+        // up any missed closed trading days.
         viewModelScope.launch {
             vaultSessionManager.activeDatabase.filterNotNull().collect {
+                val vestMessages = runCatching { repository.processMaturedVestingEquity() }.getOrDefault(emptyList())
+                if (vestMessages.isNotEmpty()) {
+                    showStatus(vestMessages.first())
+                }
                 refreshLiveQuotes()
                 val expectedClosed = PortfolioCalculator.lastCompletedMarketDay().toString()
                 if (uiState.value.preferences.lastEodSyncMarketDate != expectedClosed) {
@@ -339,8 +356,9 @@ class MeridianViewModel(
         viewModelScope.launch {
             isSyncingEod.value = true
             repository.addOrUpdateHolding(holding)
+            val vestMessages = runCatching { repository.processMaturedVestingEquity() }.getOrDefault(emptyList())
             isSyncingEod.value = false
-            showStatus("Saved ${holding.symbol}")
+            showStatus(vestMessages.firstOrNull() ?: "Saved ${holding.symbol}")
         }
     }
 
@@ -397,6 +415,22 @@ class MeridianViewModel(
 
     fun setLiveRefreshSeconds(seconds: Int) {
         viewModelScope.launch { preferencesRepository.setLiveRefreshSeconds(seconds) }
+    }
+
+    fun setIncludeVestingInDashboard(include: Boolean) {
+        viewModelScope.launch { preferencesRepository.setIncludeVestingInDashboard(include) }
+    }
+
+    fun setIncludeVestingInForecast(include: Boolean) {
+        viewModelScope.launch { preferencesRepository.setIncludeVestingInForecast(include) }
+    }
+
+    fun setEquityMeanReversionEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setEquityMeanReversionEnabled(enabled) }
+    }
+
+    fun setCryptoHalvingConfig(config: CryptoHalvingConfig) {
+        viewModelScope.launch { preferencesRepository.setCryptoHalvingConfig(config) }
     }
 
     fun onTickerQueryChanged(query: String, assetClass: AssetClass) {

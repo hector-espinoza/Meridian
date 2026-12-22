@@ -97,8 +97,15 @@ fun ForecastScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
+                val eqLabel = if (prefs.equityMeanReversionEnabled) "Equity tapered" else "Equity pure compound"
+                val crLabel = if (prefs.cryptoHalvingConfig.enabled) {
+                    val cyc = String.format(Locale.US, "%.0fY", prefs.cryptoHalvingConfig.cycleLengthYears)
+                    "Crypto $cyc halving"
+                } else {
+                    "Crypto CAGR"
+                }
                 Text(
-                    text = "Compounded outlook from per-asset avg projections",
+                    text = "$eqLabel · $crLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -192,7 +199,7 @@ fun ForecastScreen(
                     height = 208.dp,
                     showConfidenceBand = true,
                     showLivePulse = false,
-                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}",
+                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.includeVestingInForecast}_${prefs.cryptoHalvingConfig}",
                     onScrubPointChanged = { scrubbedPoint = it }
                 )
 
@@ -439,27 +446,50 @@ private fun ForecastAssetRowItem(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = row.symbol,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (row.isVesting) {
+                        Text(
+                            text = "Vesting",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 Text(
-                    text = row.symbol,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${Formatters.formatAnnualRate(row.annualRate)}/yr · ${
-                        String.format(Locale.US, "%.0f", row.futureWeightPercent)
-                    }% wt",
+                    text = row.modelLabel.ifBlank {
+                        "${Formatters.formatAnnualRate(row.annualRate)}/yr · ${
+                            String.format(Locale.US, "%.0f", row.futureWeightPercent)
+                        }% wt"
+                    },
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         Text(
-            text = Formatters.formatCompactCurrency(row.currentValueDisplay, currency, hidden),
+            text = if (row.isVesting && row.currentValueDisplay <= 0.0) {
+                "Unvested"
+            } else {
+                Formatters.formatCompactCurrency(row.currentValueDisplay, currency, hidden)
+            },
             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,

@@ -28,7 +28,10 @@ data class AssetEntity(
     val manualUnitPriceUsd: Double,
     val lastClosePriceUsd: Double,
     val lastCloseEpochDay: Long,
-    val createdAtEpochMs: Long
+    val createdAtEpochMs: Long,
+    val isVesting: Boolean = false,
+    val vestingEpochDay: Long? = null,
+    val taxWithholdingPercent: Double = 0.35
 ) {
     fun toDomain(): AssetHolding = AssetHolding(
         id = id,
@@ -41,23 +44,32 @@ data class AssetEntity(
         manualUnitPriceUsd = manualUnitPriceUsd,
         lastClosePriceUsd = lastClosePriceUsd,
         lastCloseEpochDay = lastCloseEpochDay,
-        createdAtEpochMs = createdAtEpochMs
+        createdAtEpochMs = createdAtEpochMs,
+        isVesting = isVesting,
+        vestingEpochDay = vestingEpochDay,
+        taxWithholdingPercent = taxWithholdingPercent
     )
 
     companion object {
-        fun fromDomain(holding: AssetHolding): AssetEntity = AssetEntity(
-            id = holding.id,
-            symbol = holding.symbol.trim().uppercase(),
-            name = holding.name.trim(),
-            assetClassName = holding.assetClass.name,
-            quantity = holding.quantity,
-            projectedAnnualRate = holding.projectedAnnualRate,
-            rateSource = holding.rateSource,
-            manualUnitPriceUsd = holding.manualUnitPriceUsd,
-            lastClosePriceUsd = holding.lastClosePriceUsd,
-            lastCloseEpochDay = holding.lastCloseEpochDay,
-            createdAtEpochMs = holding.createdAtEpochMs
-        )
+        fun fromDomain(holding: AssetHolding): AssetEntity {
+            val isEquityVesting = holding.assetClass == AssetClass.STOCK_ETF && holding.isVesting
+            return AssetEntity(
+                id = holding.id,
+                symbol = holding.symbol.trim().uppercase(),
+                name = holding.name.trim(),
+                assetClassName = holding.assetClass.name,
+                quantity = holding.quantity,
+                projectedAnnualRate = holding.projectedAnnualRate,
+                rateSource = holding.rateSource,
+                manualUnitPriceUsd = holding.manualUnitPriceUsd,
+                lastClosePriceUsd = holding.lastClosePriceUsd,
+                lastCloseEpochDay = holding.lastCloseEpochDay,
+                createdAtEpochMs = holding.createdAtEpochMs,
+                isVesting = isEquityVesting,
+                vestingEpochDay = if (isEquityVesting) holding.vestingEpochDay else null,
+                taxWithholdingPercent = holding.taxWithholdingPercent.coerceIn(0.0, 0.90)
+            )
+        }
     }
 }
 

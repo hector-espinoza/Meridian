@@ -6,6 +6,7 @@ import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetValuation
 import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.ClassAllocation
+import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.DailyCloseRecord
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.ForecastSummary
@@ -20,16 +21,31 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
+data class VestingMergePlan(
+    val updatedHoldings: List<AssetHolding>,
+    val deletedIds: List<Long>,
+    val summaryMessages: List<String>
+) {
+    val hasChanges: Boolean
+        get() = updatedHoldings.isNotEmpty() || deletedIds.isNotEmpty()
+}
+
 object PortfolioCalculator {
 
     private val MARKET_ZONE: ZoneId = ZoneId.of("America/New_York")
     private val MARKET_CLOSE_SETTLED_TIME: LocalTime = LocalTime.of(16, 15)
+    private const val LONG_TERM_EQUITY_MEAN_RATE: Double = 0.10
 
     private val timeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val shortDateFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
@@ -67,7 +83,137 @@ object PortfolioCalculator {
         if (startPrice <= 0.0 || endPrice <= 0.0 || years < 0.25) return fallback
         val raw = (endPrice / startPrice).pow(1.0 / years) - 1.0
         if (!raw.isFinite()) return fallback
-        return raw.coerceIn(-0.25, 0.35)
+        return raw.coerceIn(-0.25, 0.60)
+    }
+
+    /**
+     * Computes the pure merge plan for any equity vesting grants whose vesting date has arrived
+     * (`vestingEpochDay <= today`). Deducts configured tax withholding (default 35%) and merges
+     * net shares into an existing vested holding of the same ticker, or converts the row in-place
+     * to vested if no vested holding exists yet.
+     */
+    fun buildAutoVestingPlan(
+        holdings: List<AssetHolding>,
+        today: LocalDate = LocalDate.now(MARKET_ZONE)
+    ): VestingMergePlan {
+        val todayEpoch = today.toEpochDay()
+        val maturedGrants = holdings.filter {
+            it.isUnvestedEquity && it.vestingEpochDay != null && it.vestingEpochDay <= todayEpoch
+        }
+        if (maturedGrants.isEmpty()) {
+            return VestingMergePlan(emptyList(), emptyList(), emptyList())
+        }
+
+        // Track vested holdings by uppercase symbol so multiple matured grants for the same symbol
+        // cleanly accumulate into one single vested row.
+        val vestedBySymbol = holdings
+            .filter { it.assetClass == AssetClass.STOCK_ETF && !it.isVesting }
+            .associateBy { it.symbol.uppercase(Locale.US) }
+            .toMutableMap()
+
+        val updatedById = LinkedHashMap<Long, AssetHolding>()
+        val deletedIds = mutableListOf<Long>()
+        val messages = mutableListOf<String>()
+
+        for (grant in maturedGrants) {
+            val symbolKey = grant.symbol.uppercase(Locale.US)
+            val taxPct = grant.taxWithholdingPercent.coerceIn(0.0, 0.90)
+            val netShares = grant.quantity * (1.0 - taxPct)
+            val existingVested = vestedBySymbol[symbolKey]
+
+            if (existingVested != null) {
+                val merged = existingVested.copy(quantity = existingVested.quantity + netShares)
+                vestedBySymbol[symbolKey] = merged
+                updatedById[merged.id] = merged
+                deletedIds.add(grant.id)
+                messages.add(
+                    "Vested ${formatNetQty(netShares)} ${symbolKey} (${(taxPct * 100).toInt()}% tax withheld) merged into vested holdings"
+                )
+            } else {
+                val converted = grant.copy(
+                    quantity = netShares,
+                    isVesting = false,
+                    vestingEpochDay = null
+                )
+                vestedBySymbol[symbolKey] = converted
+                updatedById[converted.id] = converted
+                messages.add(
+                    "Vested ${formatNetQty(netShares)} ${symbolKey} (${(taxPct * 100).toInt()}% tax withheld)"
+                )
+            }
+        }
+
+        return VestingMergePlan(
+            updatedHoldings = updatedById.values.toList(),
+            deletedIds = deletedIds,
+            summaryMessages = messages
+        )
+    }
+
+    private fun formatNetQty(qty: Double): String =
+        if (qty % 1.0 == 0.0) String.format(Locale.US, "%.0f", qty)
+        else String.format(Locale.US, "%.2f", qty)
+
+    /**
+     * Effective annualized rate for Equity (`STOCK_ETF`) at [yearElapsed] years into the future.
+     * - When [meanReversionEnabled] is false: pure uncapped cumulative compounding at [nominalRate].
+     * - When [meanReversionEnabled] is true: uses full [nominalRate] for Years 1–3, then smoothly
+     *   tapers rates above 10%/yr toward the long-term broad-market average (10%/yr) so 10–30Y
+     *   projections stay grounded.
+     */
+    fun effectiveEquityAnnualRate(
+        nominalRate: Double,
+        yearElapsed: Double,
+        meanReversionEnabled: Boolean
+    ): Double {
+        if (!meanReversionEnabled || yearElapsed <= 3.0 || nominalRate <= LONG_TERM_EQUITY_MEAN_RATE) {
+            return nominalRate
+        }
+        val decay = exp(-0.35 * (yearElapsed - 3.0))
+        return LONG_TERM_EQUITY_MEAN_RATE + (nominalRate - LONG_TERM_EQUITY_MEAN_RATE) * decay
+    }
+
+    /**
+     * Deterministic continuous Crypto Halving Cycle price index at decimal calendar year [dateYears].
+     * Default 4-year cycle: rallies to 3.0x & holds balanced for 1 year, then drops 50% (to 1.5x of
+     * cycle start) and consolidates for 3 years, repeating continuously with net 1.5x per cycle.
+     */
+    fun cryptoCycleIndex(dateYears: Double, config: CryptoHalvingConfig): Double {
+        val startYears = config.startYear.toDouble() + (config.startMonth.coerceIn(1, 12) - 1) / 12.0
+        val peakDur = config.peakHoldYears.coerceAtLeast(0.25)
+        val floorDur = config.floorHoldYears.coerceAtLeast(0.25)
+        val period = peakDur + floorDur
+        val peakMult = config.bullPeakMultiplier.coerceAtLeast(1.1)
+        val retention = 1.0 - config.drawdownPercent.coerceIn(0.05, 0.95)
+        val floorMult = (peakMult * retention).coerceAtLeast(0.1)
+
+        val elapsed = dateYears - startYears
+        val completedCycles = floor(elapsed / period)
+        val pos = elapsed - completedCycles * period
+        val cycleBase = floorMult.pow(completedCycles)
+
+        val withinCycle = if (pos < peakDur) {
+            val rampDur = min(0.25, peakDur * 0.30)
+            if (rampDur > 0.0 && pos < rampDur) {
+                val u = (pos / rampDur).coerceIn(0.0, 1.0)
+                val eased = 0.5 * (1.0 - cos(PI * u))
+                1.0 + (peakMult - 1.0) * eased
+            } else {
+                peakMult
+            }
+        } else {
+            val dropPos = pos - peakDur
+            val dropDur = min(0.35, floorDur * 0.25)
+            if (dropDur > 0.0 && dropPos < dropDur) {
+                val u = (dropPos / dropDur).coerceIn(0.0, 1.0)
+                val eased = 0.5 * (1.0 - cos(PI * u))
+                peakMult + (floorMult - peakMult) * eased
+            } else {
+                floorMult
+            }
+        }
+
+        return (cycleBase * withinCycle).coerceAtLeast(0.001)
     }
 
     fun currentUnitPriceUsd(holding: AssetHolding, liveQuotes: Map<String, LiveQuote>): Double {
@@ -86,18 +232,21 @@ object PortfolioCalculator {
     fun buildValuations(
         holdings: List<AssetHolding>,
         liveQuotes: Map<String, LiveQuote>,
-        fxRateFromUsd: Double
+        fxRateFromUsd: Double,
+        includeVesting: Boolean = false
     ): List<AssetValuation> {
-        if (holdings.isEmpty()) return emptyList()
+        val activeHoldings = if (includeVesting) holdings else holdings.filter { !it.isUnvestedEquity }
+        if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
 
-        val rawItems = holdings.map { holding ->
+        val rawItems = activeHoldings.map { holding ->
             val key = holding.symbol.uppercase(Locale.US)
             val live = if (holding.assetClass.isMarketTracked) liveQuotes[key] else null
             val unitUsd = currentUnitPriceUsd(holding, liveQuotes)
-            val totalUsd = unitUsd * holding.quantity
+            val effectiveQty = holding.effectiveQuantity
+            val totalUsd = unitUsd * effectiveQty
             val dayChangeUsd = when {
-                live != null -> live.dayChangeUsd * holding.quantity
+                live != null -> live.dayChangeUsd * effectiveQty
                 !holding.assetClass.isMarketTracked -> totalUsd * (holding.projectedAnnualRate / 365.0)
                 else -> 0.0
             }
@@ -123,7 +272,8 @@ object PortfolioCalculator {
                 dayChangePercent = dayChangePct,
                 dayChangeDisplay = dayChangeUsd * safeFx,
                 weightPercent = weight,
-                isLiveQuoted = isLive
+                isLiveQuoted = isLive,
+                effectiveQuantity = holding.effectiveQuantity
             )
         }.sortedByDescending { it.totalValueUsd }
     }
@@ -135,13 +285,15 @@ object PortfolioCalculator {
         intradayBySymbol: Map<String, List<IntradayPoint>>,
         range: TimeRange,
         fxRateFromUsd: Double,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        includeVesting: Boolean = false
     ): List<ChartPoint> {
-        if (holdings.isEmpty()) return emptyList()
+        val activeHoldings = if (includeVesting) holdings else holdings.filter { !it.isUnvestedEquity }
+        if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
 
         if (range.isEphemeralLive) {
-            return buildIntradaySeries(holdings, liveQuotes, intradayBySymbol, range, safeFx, now)
+            return buildIntradaySeries(activeHoldings, liveQuotes, intradayBySymbol, range, safeFx, now)
         }
 
         val today = ZonedDateTime.ofInstant(now, MARKET_ZONE).toLocalDate()
@@ -183,7 +335,7 @@ object PortfolioCalculator {
             val yearsAgo = ((today.toEpochDay() - epochDay).coerceAtLeast(0L)) / 365.25
             var totalUsd = 0.0
 
-            for (holding in holdings) {
+            for (holding in activeHoldings) {
                 val symbol = holding.symbol.uppercase(Locale.US)
                 val priceUsd = if (holding.assetClass.isMarketTracked) {
                     val series = lookupMaps[symbol].orEmpty()
@@ -195,7 +347,7 @@ object PortfolioCalculator {
                     val discountFactor = (1.0 + holding.projectedAnnualRate).pow(yearsAgo)
                     if (discountFactor > 0.0) currentUnit / discountFactor else currentUnit
                 }
-                totalUsd += priceUsd * holding.quantity
+                totalUsd += priceUsd * holding.effectiveQuantity
             }
 
             val label = when (range) {
@@ -214,7 +366,7 @@ object PortfolioCalculator {
         }.toMutableList()
 
         // Append current ephemeral live valuation as the trailing point on longer charts without storing it
-        val liveTotalUsd = holdings.sumOf { currentUnitPriceUsd(it, liveQuotes) * it.quantity }
+        val liveTotalUsd = activeHoldings.sumOf { currentUnitPriceUsd(it, liveQuotes) * it.effectiveQuantity }
         val nowMs = now.toEpochMilli()
         if (rawPoints.isEmpty() || rawPoints.last().timestampEpochMs < nowMs - 3_600_000L) {
             rawPoints.add(
@@ -282,7 +434,7 @@ object PortfolioCalculator {
                 } else {
                     currentUnitPriceUsd(holding, liveQuotes)
                 }
-                totalUsd += unitPrice * holding.quantity
+                totalUsd += unitPrice * holding.effectiveQuantity
             }
 
             val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(ts), MARKET_ZONE)
@@ -298,7 +450,8 @@ object PortfolioCalculator {
 
     fun buildPortfolioStats(
         valuations: List<AssetValuation>,
-        chartSeries: List<ChartPoint>
+        chartSeries: List<ChartPoint>,
+        excludedVestingCount: Int = 0
     ): PortfolioStats {
         val total = valuations.sumOf { it.totalValueDisplay }
         val firstVal = chartSeries.firstOrNull()?.value ?: total
@@ -341,13 +494,19 @@ object PortfolioCalculator {
             topPerformer = top,
             laggard = laggard,
             allocations = allocations,
-            holdingCount = valuations.size
+            holdingCount = valuations.size,
+            excludedVestingCount = excludedVestingCount
         )
     }
 
     /**
-     * Projects future portfolio value monthly across the requested horizon using per-asset
-     * expected annual growth rates, with conservative (-2% spread) and optimistic (+2% spread) bands.
+     * Projects future portfolio value monthly across the requested horizon using asset-class-specific models:
+     * - **Equity (`STOCK_ETF`)**: Cumulative per-asset compounding with optional mean-reversion realism
+     *   after Year 3. Unvested equity (when [includeVestingInForecast] is true) steps in on its vesting
+     *   month at net-of-tax shares and compounds from there.
+     * - **Crypto (`CRYPTO`)**: Configurable 4-year halving cycle simulation (when enabled in
+     *   [cryptoHalvingConfig]), anchored cleanly to today's live value, or standard compounding when disabled.
+     * - **Cash & Fixed Income (`CASH_HYSA`, `BOND_CUSTOM`)**: Steady APY / fixed-yield compounding.
      */
     fun buildForecast(
         holdings: List<AssetHolding>,
@@ -355,12 +514,20 @@ object PortfolioCalculator {
         fxRateFromUsd: Double,
         horizon: ForecastHorizon,
         monthlyContributionDisplay: Double = 0.0,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        includeVestingInForecast: Boolean = true,
+        equityMeanReversionEnabled: Boolean = true,
+        cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
     ): ForecastSummary {
-        val valuations = buildValuations(holdings, liveQuotes, fxRateFromUsd)
-        val currentTotal = valuations.sumOf { it.totalValueDisplay }
+        val valuations = buildValuations(
+            holdings = holdings,
+            liveQuotes = liveQuotes,
+            fxRateFromUsd = fxRateFromUsd,
+            includeVesting = includeVestingInForecast
+        )
         val totalMonths = horizon.years * 12
         val startDate = ZonedDateTime.ofInstant(now, MARKET_ZONE).toLocalDate()
+        val startDateYears = startDate.year.toDouble() + (startDate.dayOfYear - 1).toDouble() / 365.25
         val safeContribution = monthlyContributionDisplay.coerceAtLeast(0.0)
 
         if (valuations.isEmpty()) {
@@ -382,19 +549,93 @@ object PortfolioCalculator {
             )
         }
 
-        val weights = valuations.map { valuation ->
-            if (currentTotal > 0.0) valuation.totalValueDisplay / currentTotal
-            else 1.0 / valuations.size
+        // Determine the vesting step-in month for each valuation (0 for already vested assets)
+        val vestMonths: List<Int> = valuations.map { v ->
+            val h = v.holding
+            if (h.isUnvestedEquity && h.vestingEpochDay != null) {
+                val vestDate = LocalDate.ofEpochDay(h.vestingEpochDay)
+                ChronoUnit.MONTHS.between(startDate, vestDate).toInt().coerceAtLeast(0)
+            } else {
+                0
+            }
         }
 
-        val points = mutableListOf<ChartPoint>()
-        val stepMonths = when {
-            horizon.years <= 3 -> 1
-            horizon.years <= 10 -> 2
-            else -> 6
+        // Today's total only counts holdings that are already vested (or vesting today)
+        val currentTotal = valuations.mapIndexed { idx, v ->
+            if (vestMonths[idx] == 0) v.totalValueDisplay else 0.0
+        }.sum()
+
+        // Allocate monthly contributions across vested holdings (or evenly if all are currently unvested)
+        val vestedTotalForWeights = currentTotal
+        val weights = valuations.mapIndexed { idx, v ->
+            when {
+                vestedTotalForWeights > 0.0 && vestMonths[idx] == 0 -> v.totalValueDisplay / vestedTotalForWeights
+                vestedTotalForWeights > 0.0 -> 0.0
+                else -> 1.0 / valuations.size
+            }
         }
 
-        fun projectAsset(principal: Double, annualRate: Double, monthlyContrib: Double, months: Int): Double {
+        // Helper: project a single Equity holding with cumulative compounding (+ optional mean-reversion)
+        fun projectEquity(
+            principalToday: Double,
+            nominalAnnualRate: Double,
+            monthlyContrib: Double,
+            vestMonth: Int,
+            months: Int,
+            meanReversion: Boolean
+        ): Double {
+            if (vestMonth > 0) {
+                if (months < vestMonth) return 0.0
+                // Underlying share price compounds from month 0 to `months`; net shares enter at vestMonth
+                var shareFactor = 1.0
+                for (m in 1..months) {
+                    val yearElapsed = (m - 0.5) / 12.0
+                    val annual = effectiveEquityAnnualRate(nominalAnnualRate, yearElapsed, meanReversion)
+                    val monthlyRate = (1.0 + annual).pow(1.0 / 12.0) - 1.0
+                    shareFactor *= (1.0 + monthlyRate)
+                }
+                return (principalToday * shareFactor).coerceAtLeast(0.0)
+            }
+
+            if (months == 0) return principalToday
+            var balance = principalToday
+            for (m in 1..months) {
+                val yearElapsed = (m - 0.5) / 12.0
+                val annual = effectiveEquityAnnualRate(nominalAnnualRate, yearElapsed, meanReversion)
+                val monthlyRate = (1.0 + annual).pow(1.0 / 12.0) - 1.0
+                balance = balance * (1.0 + monthlyRate) + monthlyContrib
+            }
+            return balance.coerceAtLeast(0.0)
+        }
+
+        // Helper: project a Crypto holding under the configurable halving cycle anchored at today
+        fun projectCryptoHalving(
+            principalToday: Double,
+            monthlyContrib: Double,
+            months: Int,
+            cfg: CryptoHalvingConfig
+        ): Double {
+            if (months == 0) return principalToday
+            val baseIndexNow = cryptoCycleIndex(startDateYears, cfg)
+            var units = principalToday // normalized to 1.0 price at month 0
+            for (m in 1..months) {
+                val tYears = startDateYears + m / 12.0
+                val relPrice = cryptoCycleIndex(tYears, cfg) / baseIndexNow
+                if (monthlyContrib > 0.0 && relPrice > 0.0) {
+                    units += monthlyContrib / relPrice
+                }
+            }
+            val finalRelPrice = cryptoCycleIndex(startDateYears + months / 12.0, cfg) / baseIndexNow
+            return (units * finalRelPrice).coerceAtLeast(0.0)
+        }
+
+        // Helper: standard steady compounding for Cash/Bonds (or Crypto when halving sim is OFF)
+        fun projectStandard(
+            principal: Double,
+            annualRate: Double,
+            monthlyContrib: Double,
+            months: Int
+        ): Double {
             if (months == 0) return principal
             val monthlyRate = (1.0 + annualRate).pow(1.0 / 12.0) - 1.0
             var balance = principal
@@ -404,9 +645,78 @@ object PortfolioCalculator {
             return balance.coerceAtLeast(0.0)
         }
 
-        val sampleMonths = (0..totalMonths step stepMonths).toMutableList()
-        if (sampleMonths.last() != totalMonths) sampleMonths.add(totalMonths)
+        val lowCryptoCfg = cryptoHalvingConfig.copy(
+            bullPeakMultiplier = (cryptoHalvingConfig.bullPeakMultiplier * 0.80).coerceAtLeast(1.15),
+            drawdownPercent = (cryptoHalvingConfig.drawdownPercent + 0.08).coerceAtMost(0.85)
+        )
+        val highCryptoCfg = cryptoHalvingConfig.copy(
+            bullPeakMultiplier = (cryptoHalvingConfig.bullPeakMultiplier * 1.25).coerceAtMost(20.0),
+            drawdownPercent = (cryptoHalvingConfig.drawdownPercent - 0.08).coerceAtLeast(0.10)
+        )
 
+        fun projectValuation(
+            valuation: AssetValuation,
+            vestMonth: Int,
+            contrib: Double,
+            months: Int,
+            scenario: Int // -1 = conservative, 0 = base, +1 = optimistic
+        ): Double {
+            val h = valuation.holding
+            val rate = h.projectedAnnualRate
+            val spread = when (h.assetClass) {
+                AssetClass.CASH_HYSA -> 0.0075
+                AssetClass.BOND_CUSTOM -> 0.0125
+                AssetClass.STOCK_ETF -> 0.0225
+                AssetClass.CRYPTO -> 0.045
+            }
+            val scenarioRate = when {
+                scenario < 0 -> max(-0.15, rate - spread)
+                scenario > 0 -> min(1.0, rate + spread)
+                else -> rate
+            }
+
+            return when (h.assetClass) {
+                AssetClass.STOCK_ETF -> projectEquity(
+                    principalToday = valuation.totalValueDisplay,
+                    nominalAnnualRate = scenarioRate,
+                    monthlyContrib = contrib,
+                    vestMonth = vestMonth,
+                    months = months,
+                    meanReversion = equityMeanReversionEnabled
+                )
+                AssetClass.CRYPTO -> if (cryptoHalvingConfig.enabled) {
+                    val cfg = when {
+                        scenario < 0 -> lowCryptoCfg
+                        scenario > 0 -> highCryptoCfg
+                        else -> cryptoHalvingConfig
+                    }
+                    projectCryptoHalving(valuation.totalValueDisplay, contrib, months, cfg)
+                } else {
+                    projectStandard(valuation.totalValueDisplay, scenarioRate, contrib, months)
+                }
+                AssetClass.CASH_HYSA, AssetClass.BOND_CUSTOM -> {
+                    projectStandard(valuation.totalValueDisplay, scenarioRate, contrib, months)
+                }
+            }
+        }
+
+        val stepMonths = when {
+            horizon.years <= 3 -> 1
+            horizon.years <= 10 -> 2
+            else -> 4
+        }
+
+        val sampleMonthSet = sortedSetOf<Int>()
+        for (m in 0..totalMonths step stepMonths) sampleMonthSet.add(m)
+        sampleMonthSet.add(totalMonths)
+        // Include exact vesting months (and month before) so vesting cliffs render cleanly on the chart
+        vestMonths.filter { it in 1..totalMonths }.forEach { vm ->
+            sampleMonthSet.add((vm - 1).coerceAtLeast(0))
+            sampleMonthSet.add(vm)
+        }
+        val sampleMonths = sampleMonthSet.toList()
+
+        val points = mutableListOf<ChartPoint>()
         for (month in sampleMonths) {
             var baseTotal = 0.0
             var lowTotal = 0.0
@@ -414,16 +724,10 @@ object PortfolioCalculator {
 
             valuations.forEachIndexed { idx, valuation ->
                 val contrib = safeContribution * weights[idx]
-                val rate = valuation.holding.projectedAnnualRate
-                val spread = when (valuation.holding.assetClass) {
-                    AssetClass.CASH_HYSA -> 0.0075
-                    AssetClass.BOND_CUSTOM -> 0.0125
-                    AssetClass.STOCK_ETF -> 0.0225
-                    AssetClass.CRYPTO -> 0.045
-                }
-                baseTotal += projectAsset(valuation.totalValueDisplay, rate, contrib, month)
-                lowTotal += projectAsset(valuation.totalValueDisplay, max(-0.08, rate - spread), contrib, month)
-                highTotal += projectAsset(valuation.totalValueDisplay, min(0.40, rate + spread), contrib, month)
+                val vm = vestMonths[idx]
+                baseTotal += projectValuation(valuation, vm, contrib, month, scenario = 0)
+                lowTotal += projectValuation(valuation, vm, contrib, month, scenario = -1)
+                highTotal += projectValuation(valuation, vm, contrib, month, scenario = 1)
             }
 
             val date = startDate.plusMonths(month.toLong())
@@ -449,10 +753,14 @@ object PortfolioCalculator {
         val totalGainPct = if (totalInvested > 0.0) (totalGain / totalInvested) * 100.0 else 0.0
         val multiple = if (currentTotal > 0.0) projectedBase / currentTotal else 1.0
 
-        val weightedCagr = if (currentTotal > 0.0) {
-            valuations.sumOf { (it.totalValueDisplay / currentTotal) * it.holding.projectedAnnualRate }
+        val weightedCagr = if (currentTotal > 0.0 && projectedBase > 0.0 && safeContribution == 0.0) {
+            (projectedBase / currentTotal).pow(1.0 / horizon.years.toDouble()) - 1.0
+        } else if (currentTotal > 0.0) {
+            valuations.mapIndexed { idx, v ->
+                if (vestMonths[idx] == 0) (v.totalValueDisplay / currentTotal) * v.holding.projectedAnnualRate else 0.0
+            }.sum()
         } else {
-            0.0
+            valuations.map { it.holding.projectedAnnualRate }.average().takeIf { it.isFinite() } ?: 0.0
         }
 
         val doublingYears = if (weightedCagr > 0.005) {
@@ -463,34 +771,71 @@ object PortfolioCalculator {
 
         val projectedRowsRaw = valuations.mapIndexed { idx, valuation ->
             val contrib = safeContribution * weights[idx]
-            val projectedVal = projectAsset(
-                principal = valuation.totalValueDisplay,
-                annualRate = valuation.holding.projectedAnnualRate,
-                monthlyContrib = contrib,
-                months = totalMonths
-            )
-            val investedInAsset = valuation.totalValueDisplay + (contrib * totalMonths)
+            val vm = vestMonths[idx]
+            val projectedVal = projectValuation(valuation, vm, contrib, totalMonths, scenario = 0)
+            val startingValToday = if (vm == 0) valuation.totalValueDisplay else 0.0
+            val investedInAsset = startingValToday + (contrib * totalMonths)
             val gain = projectedVal - investedInAsset
-            val gainPct = if (investedInAsset > 0.0) (gain / investedInAsset) * 100.0 else 0.0
-            Triple(valuation, projectedVal, Pair(gain, gainPct))
+            val gainPct = if (investedInAsset > 0.0) {
+                (gain / investedInAsset) * 100.0
+            } else if (valuation.totalValueDisplay > 0.0 && projectedVal > 0.0) {
+                ((projectedVal - valuation.totalValueDisplay) / valuation.totalValueDisplay) * 100.0
+            } else {
+                0.0
+            }
+            Triple(valuation, projectedVal, Triple(startingValToday, gain, gainPct))
         }
 
-        val futureRows = projectedRowsRaw.map { (valuation, projectedVal, gainPair) ->
+        val futureRows = projectedRowsRaw.map { (valuation, projectedVal, metrics) ->
+            val (startingValToday, gain, gainPct) = metrics
+            val h = valuation.holding
+            val ratePctLabel = String.format(Locale.US, "%.1f%%/yr", h.projectedAnnualRate * 100.0)
+            val modelLabel = when {
+                h.isUnvestedEquity && h.vestingEpochDay != null -> {
+                    val vestStr = LocalDate.ofEpochDay(h.vestingEpochDay).format(monthYearFormatter)
+                    "Vests $vestStr · ${formatNetQty(h.effectiveQuantity)} net"
+                }
+                h.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled -> {
+                    val cyc = String.format(Locale.US, "%.0fY", cryptoHalvingConfig.cycleLengthYears)
+                    val mult = String.format(Locale.US, "%.1fx", cryptoHalvingConfig.bullPeakMultiplier)
+                    val drop = (cryptoHalvingConfig.drawdownPercent * 100).toInt()
+                    "$cyc Halving · $mult / -$drop%"
+                }
+                h.assetClass == AssetClass.STOCK_ETF && equityMeanReversionEnabled && h.projectedAnnualRate > LONG_TERM_EQUITY_MEAN_RATE -> {
+                    "$ratePctLabel · Tapered"
+                }
+                h.assetClass == AssetClass.STOCK_ETF -> {
+                    "$ratePctLabel · Compound"
+                }
+                else -> ratePctLabel
+            }
             AssetForecastRow(
-                holdingId = valuation.holding.id,
-                symbol = valuation.holding.symbol,
-                name = valuation.holding.name,
-                assetClass = valuation.holding.assetClass,
-                currentValueDisplay = valuation.totalValueDisplay,
-                annualRate = valuation.holding.projectedAnnualRate,
+                holdingId = h.id,
+                symbol = h.symbol,
+                name = h.name,
+                assetClass = h.assetClass,
+                currentValueDisplay = startingValToday,
+                annualRate = h.projectedAnnualRate,
                 projectedValueDisplay = projectedVal,
-                projectedGainDisplay = gainPair.first,
-                projectedGainPercent = gainPair.second,
-                futureWeightPercent = if (projectedBase > 0.0) (projectedVal / projectedBase) * 100.0 else 0.0
+                projectedGainDisplay = gain,
+                projectedGainPercent = gainPct,
+                futureWeightPercent = if (projectedBase > 0.0) (projectedVal / projectedBase) * 100.0 else 0.0,
+                isVesting = h.isUnvestedEquity,
+                vestingEpochDay = h.vestingEpochDay,
+                modelLabel = modelLabel
             )
         }.sortedByDescending { it.projectedValueDisplay }
 
-        val annualYieldAtHorizon = futureRows.sumOf { it.projectedValueDisplay * it.annualRate }
+        val annualYieldAtHorizon = futureRows.sumOf { row ->
+            val effectiveRate = when {
+                row.assetClass == AssetClass.STOCK_ETF ->
+                    effectiveEquityAnnualRate(row.annualRate, horizon.years.toDouble(), equityMeanReversionEnabled)
+                row.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled ->
+                    cryptoHalvingConfig.netCycleMultiplier.pow(1.0 / cryptoHalvingConfig.cycleLengthYears) - 1.0
+                else -> row.annualRate
+            }
+            row.projectedValueDisplay * effectiveRate.coerceAtLeast(0.0)
+        }
 
         return ForecastSummary(
             horizon = horizon,
