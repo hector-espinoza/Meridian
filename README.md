@@ -74,7 +74,7 @@ app/src/main/java/com/meridian/finance/
 ## Building & Testing
 
 ### Prerequisites
-- Android Studio Ladybug+ (or JDK 17+ and Android SDK Platform 35)
+- Android Studio (or JDK 21 and Android SDK Platform 37.2)
 - Android 8.0+ (API 26+) device or emulator (with fingerprint enrolled in emulator/device settings to test hardware `CryptoObject` unlock)
 
 ### Build Debug APK & Run Unit Tests
@@ -90,3 +90,26 @@ Unit tests verify:
 ```bash
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
+
+---
+
+## Releases & Build Provenance Verification
+
+Pushing a SemVer tag (e.g., `v0.1.0` or `v1.0.0`) automatically runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+1. Runs unit tests and Android Lint.
+2. Builds the APK (R8-minified signed release APK if repository signing secrets are configured, or an installable debug-signed APK while still verifying R8 compilation).
+3. Publishes the APK and `SHA256SUMS.txt` on the [GitHub Releases](https://github.com/hector-espinoza/Meridian/releases) page with an auto-generated changelog.
+4. Signs a **SLSA Build Provenance Attestation** linking the APK back to its exact commit and workflow run.
+
+Verify any downloaded release APK locally:
+```bash
+sha256sum -c SHA256SUMS.txt
+gh attestation verify meridian-v0.1.0-debug.apk --repo hector-espinoza/Meridian
+```
+
+To enable signed release APKs later, add these four encrypted **GitHub Actions Repository Secrets** (never commit keystores to Git):
+- `MERIDIAN_KEYSTORE_BASE64` — Base64-encoded `.jks` / `.keystore` file
+- `MERIDIAN_KEYSTORE_PASSWORD` — Keystore password
+- `MERIDIAN_KEY_ALIAS` — Signing key alias
+- `MERIDIAN_KEY_PASSWORD` — Key password
+

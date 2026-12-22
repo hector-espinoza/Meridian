@@ -1,0 +1,180 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Test, Build, Attest & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle with caching
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Derive version metadata from tag
+        id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION_NAME="${TAG#v}"
+          BASE_VER="${VERSION_NAME%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+          MAJOR="${MAJOR:-0}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+          VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          if [[ "$TAG" == *-* || "$TAG" == v0.* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          {
+            echo "tag=${TAG}"
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Prepared release metadata: tag=${TAG}, versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}, prerelease=${IS_PRERELEASE}"
+
+      - name: Run unit tests & Android Lint
+        run: ./gradlew testDebugUnitTest lintDebug --no-daemon
+
+      - name: Build APK (release-signed if keystore secrets are set, otherwise debug-signed)
+        id: build
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          KEYSTORE_BASE64: ${{ secrets.MERIDIAN_KEYSTORE_BASE64 }}
+          MERIDIAN_KEYSTORE_PASSWORD: ${{ secrets.MERIDIAN_KEYSTORE_PASSWORD }}
+          MERIDIAN_KEY_ALIAS: ${{ secrets.MERIDIAN_KEY_ALIAS }}
+          MERIDIAN_KEY_PASSWORD: ${{ secrets.MERIDIAN_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$MERIDIAN_KEYSTORE_PASSWORD" ] && [ -n "$MERIDIAN_KEY_ALIAS" ] && [ -n "$MERIDIAN_KEY_PASSWORD" ]; then
+            echo "Release signing secrets detected — building R8-minified signed release APK."
+            export MERIDIAN_KEYSTORE_FILE="${RUNNER_TEMP}/meridian-release.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$MERIDIAN_KEYSTORE_FILE"
+            ./gradlew assembleRelease \
+              -PversionName="$VERSION_NAME" \
+              -PversionCode="$VERSION_CODE" \
+              --no-daemon
+            APK_NAME="meridian-${TAG}-release.apk"
+            cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+            echo "signing_mode=release-signed" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release keystore secrets configured — building installable debug-signed APK and verifying R8 release compilation."
+            ./gradlew assembleDebug assembleRelease \
+              -PversionName="$VERSION_NAME" \
+              -PversionCode="$VERSION_CODE" \
+              --no-daemon
+            APK_NAME="meridian-${TAG}-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/${APK_NAME}"
+            echo "signing_mode=debug-signed" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary keystore file
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/meridian-release.jks"
+
+      - name: Generate SHA-256 checksums
+        run: |
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          {
+            echo "## Release Artifacts (${{ steps.meta.outputs.tag }})"
+            echo ""
+            echo "- **Signing mode:** \`${{ steps.build.outputs.signing_mode }}\`"
+            echo "- **Version:** \`${{ steps.meta.outputs.version_name }}\` (code \`${{ steps.meta.outputs.version_code }}\`)"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest APK build provenance (SLSA)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: 'dist/*.apk'
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          SIGNING_MODE: ${{ steps.build.outputs.signing_mode }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          CHECKSUM="$(cat dist/SHA256SUMS.txt)"
+
+          if [ "$SIGNING_MODE" = "release-signed" ]; then
+            SIGNING_NOTE="Signed release APK (R8-minified & resource-shrunk)."
+          else
+            SIGNING_NOTE="Debug-signed APK for testing and evaluation (no release keystore secrets configured yet). R8 release compilation was still verified in CI."
+          fi
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            echo "### Build & Verification"
+            echo "- **Artifact:** \`${APK_NAME}\`"
+            echo "- **Signing:** ${SIGNING_NOTE}"
+            echo "- **SHA-256:**"
+            echo '  ```text'
+            echo "  ${CHECKSUM}"
+            echo '  ```'
+            echo "- **Verify SLSA Build Provenance:**"
+            echo '  ```bash'
+            echo "  gh attestation verify ${APK_NAME} --repo ${REPO}"
+            echo '  ```'
+          } > "$NOTES_FILE"
+
+          ARGS=(
+            "$TAG"
+            "dist/${APK_NAME}"
+            "dist/SHA256SUMS.txt"
+            --title "Meridian ${TAG}"
+            --notes "$(cat "$NOTES_FILE")"
+            --generate-notes
+          )
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+
+          gh release create "${ARGS[@]}"
