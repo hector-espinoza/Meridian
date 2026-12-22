@@ -19,9 +19,12 @@
 
 ## What the App Does
 
-- **Dashboard:** Interactive, touch-scrubbable spline area chart across 10 timeframes (`Live`, `1D`, `5D`, `1M`, `3M`, `6M`, `YTD`, `1Y`, `5Y`, `MAX`), portfolio statistics, asset-class allocation bar, and a filterable holdings breakdown table (Stocks/ETFs, Crypto, Cash/HYSA, Bonds/Custom).
+- **Dashboard:** Interactive, touch-scrubbable spline area chart across 10 timeframes (`Live`, `1D`, `5D`, `1M`, `3M`, `6M`, `YTD`, `1Y`, `5Y`, `MAX`), portfolio statistics, asset-class allocation bar, and a filterable holdings breakdown table (Stocks/ETFs, Crypto, Cash/HYSA, Bonds/Custom). Tap any holding directly on Dashboard or Profile to edit or log quick **`+ Buy / Add`**, **`- Sell`**, or **`Set Total`** adjustments.
 - **Live Currency Conversion:** One-tap `USD ⇄ Target Currency` switch (defaulting to `MXN`, configurable in Profile across 9 target currencies) with live exchange rates pulled from public endpoints (`open.er-api.com` + `api.frankfurter.dev/v1`).
-- **Forecast:** Compound growth projections across `1Y`–`30Y` horizons with conservative/base/optimistic confidence bands, an interactive monthly contribution slider, doubling time, and per-asset future breakdown.
+- **Equity Vesting & Auto-Merge:** Mark equity holdings as **`Vested`** or **`Vesting`** with a vesting date and configurable sell-to-cover tax withholding (default **`35%`**). When the vesting date arrives, Meridian automatically deducts tax withholding and merges net shares into your existing vested holding for that ticker. Independently toggle whether unvested grants count in **Dashboard** (default OFF) and **Forecast** (default ON, stepping in on the vesting month at net-of-tax shares).
+- **Forecast & Asset-Class Models:** Compound growth projections across `1Y`–`30Y` horizons with confidence bands, an interactive monthly contribution slider, doubling time, and per-asset breakdowns:
+  - **Equity:** Cumulative per-asset compounding with a **Mean-Reverting Equity Realism** toggle (default ON: full per-asset rate for Years 1–3, then smoothly tapering high rates toward `10%/yr`; OFF: pure uncapped compounding).
+  - **Crypto Halving Cycle Simulator:** Configurable repeating cycle (default 4-year cadence: `3.0x` rally peak & `1.0 yr` balanced hold → `-50%` drawdown & `3.0 yr` consolidation floor, custom start year/month) anchored cleanly to today's live price.
 - **Profile & Live Projections:** Add/edit/remove holdings with public Yahoo Finance ticker autocomplete and live 5-year historical CAGR lookup (no API keys or brokerage logins required).
 - **Ephemeral Live Data + Daily Closed-Market DB:** Intraday/live quotes stay strictly in RAM (`LiveMarketMemoryStore`) and are never written to disk; official daily closing prices sync into Room once per day after 4:15 PM ET via `WorkManager` (with automatic multi-day catch-up backfill when unlocked after long absences).
 
@@ -37,9 +40,10 @@ Meridian is designed around **zero sensitive credential storage** (no brokerage 
 | **PIN Key Derivation (KDF) + Hardware Pepper** | [`HardwarePepperManager.kt`](app/src/main/java/com/meridian/finance/security/HardwarePepperManager.kt) + `PBKDF2WithHmacSHA256` (210,000 rounds + 128-bit salt) + `AES/GCM/NoPadding` | Mixes a non-exportable `AndroidKeyStore` `HmacSHA256` hardware pepper into the 6-digit PIN before PBKDF2 so stolen files cannot be brute-forced offline on GPUs. Wrong PINs fail GCM auth (`AEADBadTagException`) with progressive lockout backoff; lock screen uses a zeroizable `CharArray` buffer instead of immutable `String`s. |
 | **Crypto-Bound Biometrics (AuthN + Encryption)** | [`BiometricKeystoreManager.kt`](app/src/main/java/com/meridian/finance/security/BiometricKeystoreManager.kt) | Binds an `AndroidKeyStore` AES-256-GCM key to `BiometricPrompt.CryptoObject` with `AUTH_BIOMETRIC_STRONG`, per-use authentication (`timeout = 0`), and `setInvalidatedByBiometricEnrollment(true)`. Hardware enforces decryption rather than a bypassable UI boolean. |
 | **Action Authorization (AuthZ)** | [`SecurityDialogs.kt`](app/src/main/java/com/meridian/finance/ui/components/SecurityDialogs.kt) | Requires fresh PIN verification before high-impact actions (decrypting the database, rotating the vault PIN, or wiping encrypted holdings). |
-| **Database Encryption at Rest & Live Migration** | [`MeridianDatabase.kt`](app/src/main/java/com/meridian/finance/data/local/MeridianDatabase.kt) & [`SqlCipherMigrator.kt`](app/src/main/java/com/meridian/finance/security/SqlCipherMigrator.kt) | Uses **SQLCipher (`net.zetetic:sqlcipher-android`)** for full AES-256 SQLite encryption, with `PRAGMA wal_checkpoint(TRUNCATE)`, lossless atomic opt-in/opt-out migration (`sqlcipher_export`), and guaranteed temp-file cleanup on error. |
+| **Database Encryption at Rest & Lossless Migrations** | [`MeridianDatabase.kt`](app/src/main/java/com/meridian/finance/data/local/MeridianDatabase.kt) & [`SqlCipherMigrator.kt`](app/src/main/java/com/meridian/finance/security/SqlCipherMigrator.kt) | Uses **SQLCipher (`net.zetetic:sqlcipher-android`)** for full AES-256 SQLite encryption, strict non-destructive Room migrations (`MIGRATION_1_2`), `PRAGMA wal_checkpoint(TRUNCATE)`, lossless opt-in/opt-out migration (`sqlcipher_export`), and guaranteed temp-file cleanup on error. |
+| **Portable Encrypted Local Backups (`.meridian`)** | [`EncryptedBackupManager.kt`](app/src/main/java/com/meridian/finance/security/EncryptedBackupManager.kt) | Passphrase-encrypted export/import via Android Storage Access Framework (zero storage permissions needed), protected with `PBKDF2WithHmacSHA256` (210k rounds, 128-bit salt) + `AES-256-GCM` with header AAD, 5 MB safety limit, and passphrase zeroization. |
 | **Session Lifecycle & RAM Zeroization** | [`VaultSessionManager.kt`](app/src/main/java/com/meridian/finance/security/VaultSessionManager.kt) | Keeps the unwrapped DEK strictly in RAM while unlocked; locking or exceeding the background auto-lock timeout (`ProcessLifecycleOwner`) closes the SQLCipher DB, zeroes DEK bytes in memory, and clears volatile live market quotes. |
-| **Vault-Aware Sync & 30+ Day Catch-Up** | [`MarketCloseSyncWorker.kt`](app/src/main/java/com/meridian/finance/data/worker/MarketCloseSyncWorker.kt) & [`PortfolioRepository.kt`](app/src/main/java/com/meridian/finance/data/repository/PortfolioRepository.kt) | Background sync never attempts to bypass a locked vault; unlocking after 1 day, 30 days, or months away automatically backfills every missed closed trading day. |
+| **Vault-Aware Sync & 30+ Day Catch-Up** | [`MarketCloseSyncWorker.kt`](app/src/main/java/com/meridian/finance/data/worker/MarketCloseSyncWorker.kt) & [`PortfolioRepository.kt`](app/src/main/java/com/meridian/finance/data/repository/PortfolioRepository.kt) | Background sync never attempts to bypass a locked vault; unlocking after 1 day, 30 days, or months away automatically backfills every missed closed trading day and settles matured equity vests. |
 | **Network, Screen & Backup Hardening** | [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml), [`network_security_config.xml`](app/src/main/res/xml/network_security_config.xml), [`data_extraction_rules.xml`](app/src/main/res/xml/data_extraction_rules.xml) | Enforces `usesCleartextTraffic="false"` (HTTPS + system CAs only), `FLAG_SECURE` (blocks screenshots & recents thumbnails), `allowBackup="false"`, and Android 12+ `dataExtractionRules` blocking cloud and device-to-device transfers. |
 
 ---
@@ -49,22 +53,23 @@ Meridian is designed around **zero sensitive credential storage** (no brokerage 
 ```text
 app/src/main/java/com/meridian/finance/
 ├── data/
-│   ├── local/        # Room entities, DAO, SQLCipher-capable MeridianDatabase, DataStore preferences
+│   ├── local/        # Room entities, DAO, SQLCipher-capable MeridianDatabase (+ lossless migrations), DataStore prefs
 │   ├── remote/       # Public Yahoo Finance & live FX API client
-│   ├── repository/   # LiveMarketMemoryStore (RAM-only) & PortfolioRepository (EOD catch-up)
+│   ├── repository/   # LiveMarketMemoryStore (RAM-only) & PortfolioRepository (EOD catch-up, auto-vesting, backup restore)
 │   └── worker/       # Vault-aware daily post-market-close WorkManager sync
 ├── domain/
-│   ├── model/        # Holdings, timeframes, FX, forecast models
-│   └── calculator/   # Market-close boundary math, CAGR, valuations, compound forecasts
+│   ├── model/        # Holdings (with vesting), timeframes, FX, crypto halving & forecast models
+│   └── calculator/   # Market-close boundary math, CAGR, vesting auto-merge, equity realism & crypto halving forecasts
 ├── security/
 │   ├── EnvelopeCryptoEngine.kt      # Hardware-peppered PBKDF2 + AES-256-GCM DEK wrapping & zeroization
 │   ├── HardwarePepperManager.kt     # Non-exportable AndroidKeyStore HMAC-SHA256 PIN pepper
 │   ├── BiometricKeystoreManager.kt  # AndroidKeyStore StrongBox/TEE + BiometricPrompt.CryptoObject
+│   ├── EncryptedBackupManager.kt    # Passphrase-protected AES-256-GCM .meridian backup export/import
 │   ├── SqlCipherMigrator.kt         # WAL-checkpointed lossless plaintext <-> SQLCipher migration
 │   ├── VaultMetadataStore.kt        # Non-secret wrapped key slots & lockout metadata
 │   └── VaultSessionManager.kt       # DEK session lifecycle, AuthN/AuthZ, auto-lock
 └── ui/
-    ├── components/   # Animated spline chart, currency switch bar, security dialogs
+    ├── components/   # Animated spline chart, currency switch bar, security & backup passphrase dialogs
     ├── screens/      # Dashboard, Forecast, Profile, VaultLockScreen
     └── theme/        # Material 3 dark-first obsidian theme & 5 palettes
 ```
@@ -82,9 +87,10 @@ app/src/main/java/com/meridian/finance/
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-Unit tests verify:
+Unit tests verify (26 tests):
 - [`EnvelopeCryptoEngineTest.kt`](app/src/test/java/com/meridian/finance/EnvelopeCryptoEngineTest.kt): PBKDF2 + AES-GCM round-trips, wrong-PIN & tamper rejection (`AEADBadTagException`), hardware cipher wrapping, PIN rotation, RAM zeroization, lockout cooldowns, and 30-day/multi-month backfill range selection.
-- [`PortfolioCalculatorTest.kt`](app/src/test/java/com/meridian/finance/PortfolioCalculatorTest.kt): Market-close EOD boundaries, CAGR calculations, FX valuations, all 10 time ranges, multi-horizon forecasts, and WorkManager scheduling.
+- [`EncryptedBackupManagerTest.kt`](app/src/test/java/com/meridian/finance/EncryptedBackupManagerTest.kt): AES-256-GCM `.meridian` backup round-trips preserving holdings, vesting grants, and crypto halving config, passphrase zeroization, wrong-passphrase/tamper rejection, and size/format guards.
+- [`PortfolioCalculatorTest.kt`](app/src/test/java/com/meridian/finance/PortfolioCalculatorTest.kt): Market-close EOD boundaries, CAGR calculations, FX valuations, all 10 time ranges, vesting tax withholding & auto-merge, equity pure vs mean-reverting compounding, 4-year crypto halving cycles, and WorkManager scheduling.
 
 ### Install on a Connected Device / Emulator
 ```bash
@@ -95,19 +101,19 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 ## Releases & Build Provenance Verification
 
-Pushing a SemVer tag (e.g., `v0.1.0` or `v1.0.0`) automatically runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
+Pushing a SemVer tag (e.g., `v0.2.1` or `v1.0.0`) automatically runs [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
 1. Runs unit tests and Android Lint.
-2. Builds the APK (R8-minified signed release APK if repository signing secrets are configured, or an installable debug-signed APK while still verifying R8 compilation).
+2. Builds the R8-minified, permanently signed release APK (when repository signing secrets are configured, enabling seamless in-place Android upgrades with full data persistence across versions).
 3. Publishes the APK and `SHA256SUMS.txt` on the [GitHub Releases](https://github.com/hector-espinoza/Meridian/releases) page with an auto-generated changelog.
 4. Signs a **SLSA Build Provenance Attestation** linking the APK back to its exact commit and workflow run.
 
 Verify any downloaded release APK locally:
 ```bash
 sha256sum -c SHA256SUMS.txt
-gh attestation verify meridian-v0.1.0-debug.apk --repo hector-espinoza/Meridian
+gh attestation verify meridian-v0.2.1-release.apk --repo hector-espinoza/Meridian
 ```
 
-To enable signed release APKs later, add these four encrypted **GitHub Actions Repository Secrets** (never commit keystores to Git):
+Release signing uses four encrypted **GitHub Actions Repository Secrets** (keystores are never committed to Git):
 - `MERIDIAN_KEYSTORE_BASE64` — Base64-encoded `.jks` / `.keystore` file
 - `MERIDIAN_KEYSTORE_PASSWORD` — Keystore password
 - `MERIDIAN_KEY_ALIAS` — Signing key alias
