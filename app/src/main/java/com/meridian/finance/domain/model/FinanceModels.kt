@@ -29,7 +29,44 @@ enum class AssetClass(
         shortLabel = "Fixed",
         isMarketTracked = false,
         defaultAnnualRate = 0.052
+    ),
+    REAL_ESTATE(
+        displayName = "Real Estate",
+        shortLabel = "Real Estate",
+        isMarketTracked = false,
+        defaultAnnualRate = 0.045
     )
+}
+
+enum class PropertyCountry(
+    val code: String,
+    val displayName: String,
+    val shortLabel: String,
+    val defaultAppreciationRate: Double,
+    val defaultMortgageApr: Double,
+    val appreciationSource: String
+) {
+    US(
+        code = "US",
+        displayName = "United States",
+        shortLabel = "US",
+        defaultAppreciationRate = 0.045,
+        defaultMortgageApr = 0.065,
+        appreciationSource = "US historical residential avg (FHFA / Case-Shiller)"
+    ),
+    MX(
+        code = "MX",
+        displayName = "Mexico",
+        shortLabel = "MX",
+        defaultAppreciationRate = 0.065,
+        defaultMortgageApr = 0.105,
+        appreciationSource = "Mexico residential index avg (SHF)"
+    );
+
+    companion object {
+        fun fromCode(code: String?): PropertyCountry =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: US
+    }
 }
 
 enum class TimeRange(
@@ -51,7 +88,9 @@ enum class TimeRange(
 
 enum class ForecastHorizon(val label: String, val years: Int) {
     Y1("1Y", 1),
+    Y2("2Y", 2),
     Y3("3Y", 3),
+    Y4("4Y", 4),
     Y5("5Y", 5),
     Y10("10Y", 10),
     Y20("20Y", 20),
@@ -124,6 +163,7 @@ data class UserPreferences(
     val lastEodSyncMarketDate: String = "",
     val includeVestingInDashboard: Boolean = false,
     val includeVestingInForecast: Boolean = true,
+    val includeRealEstateInForecast: Boolean = true,
     val equityMeanReversionEnabled: Boolean = true,
     val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
 ) {
@@ -173,10 +213,19 @@ data class AssetHolding(
     val createdAtEpochMs: Long,
     val isVesting: Boolean = false,
     val vestingEpochDay: Long? = null,
-    val taxWithholdingPercent: Double = 0.35
+    val taxWithholdingPercent: Double = 0.35,
+    val propertyCountry: PropertyCountry = PropertyCountry.US,
+    val propertyAddress: String = "",
+    val isMortgaged: Boolean = false,
+    val mortgageBalanceUsd: Double = 0.0,
+    val mortgageMonthlyPaymentUsd: Double = 0.0,
+    val mortgageAnnualInterestRate: Double = 0.065
 ) {
     val isUnvestedEquity: Boolean
         get() = assetClass == AssetClass.STOCK_ETF && isVesting
+
+    val isRealEstate: Boolean
+        get() = assetClass == AssetClass.REAL_ESTATE
 
     val effectiveQuantity: Double
         get() = if (isUnvestedEquity) {
@@ -184,7 +233,38 @@ data class AssetHolding(
         } else {
             quantity
         }
+
+    val propertyMarketValueUsd: Double
+        get() = if (isRealEstate) {
+            val unitPrice = manualUnitPriceUsd.takeIf { it > 0.0 } ?: lastClosePriceUsd.coerceAtLeast(0.0)
+            unitPrice * quantity.coerceAtLeast(1.0)
+        } else {
+            0.0
+        }
+
+    val effectiveMortgageBalanceUsd: Double
+        get() = if (isRealEstate && isMortgaged) mortgageBalanceUsd.coerceAtLeast(0.0) else 0.0
+
+    val currentEquityUsd: Double
+        get() = if (isRealEstate) {
+            (propertyMarketValueUsd - effectiveMortgageBalanceUsd).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
 }
+
+data class RealEstateLookupResult(
+    val normalizedAddress: String,
+    val suggestedName: String,
+    val suggestedSymbol: String,
+    val country: PropertyCountry,
+    val postalCode: String?,
+    val estimatedMarketValueUsd: Double?,
+    val defaultAnnualAppreciationRate: Double,
+    val valuationSource: String,
+    val isPublicEstimateAvailable: Boolean,
+    val note: String
+)
 
 data class DailyCloseRecord(
     val symbol: String,
@@ -259,6 +339,7 @@ data class AssetForecastRow(
 
 data class ForecastSummary(
     val horizon: ForecastHorizon,
+    val targetYear: Int,
     val currentTotalDisplay: Double,
     val projectedBaseDisplay: Double,
     val projectedConservativeDisplay: Double,
@@ -271,5 +352,6 @@ data class ForecastSummary(
     val estimatedAnnualYieldAtHorizonDisplay: Double,
     val monthlyContributionDisplay: Double,
     val series: List<ChartPoint>,
-    val assetRows: List<AssetForecastRow>
+    val assetRows: List<AssetForecastRow>,
+    val excludedRealEstateCount: Int = 0
 )

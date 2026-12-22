@@ -82,6 +82,7 @@ class MainActivity : FragmentActivity() {
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val assetDetailState by viewModel.assetDetailState.collectAsStateWithLifecycle()
             val lookupState by viewModel.lookupState.collectAsStateWithLifecycle()
             val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
 
@@ -158,6 +159,7 @@ class MainActivity : FragmentActivity() {
                         MeridianAppShell(
                             viewModel = viewModel,
                             uiState = uiState,
+                            assetDetailState = assetDetailState,
                             lookupState = lookupState,
                             vaultState = vaultState,
                             onRequestBiometricEnrollment = {
@@ -241,6 +243,7 @@ class MainActivity : FragmentActivity() {
 private fun MeridianAppShell(
     viewModel: MeridianViewModel,
     uiState: com.meridian.finance.ui.MeridianUiState,
+    assetDetailState: com.meridian.finance.ui.AssetDetailUiState?,
     lookupState: com.meridian.finance.ui.AssetLookupUiState,
     vaultState: VaultSessionState,
     onRequestBiometricEnrollment: () -> Unit
@@ -282,6 +285,7 @@ private fun MeridianAppShell(
                 when (tab) {
                     MeridianTab.DASHBOARD -> DashboardScreen(
                         uiState = uiState,
+                        assetDetailState = assetDetailState,
                         isVaultEncrypted = vaultState.config.encryptionEnabled,
                         onLockVaultNow = viewModel::lockVaultNow,
                         onSelectTimeRange = viewModel::selectTimeRange,
@@ -297,6 +301,9 @@ private fun MeridianAppShell(
                             openProfileAddSheet = true
                             activeTab = MeridianTab.PROFILE
                         },
+                        onOpenAssetDetail = viewModel::openAssetDetail,
+                        onCloseAssetDetail = viewModel::closeAssetDetail,
+                        onSelectDetailTimeRange = viewModel::selectDetailTimeRange,
                         onEditHolding = { holding ->
                             pendingEditHolding = holding
                             activeTab = MeridianTab.PROFILE
@@ -331,10 +338,12 @@ private fun MeridianAppShell(
                         onLiveRefreshSecondsChanged = viewModel::setLiveRefreshSeconds,
                         onIncludeVestingInDashboardChanged = viewModel::setIncludeVestingInDashboard,
                         onIncludeVestingInForecastChanged = viewModel::setIncludeVestingInForecast,
+                        onIncludeRealEstateInForecastChanged = viewModel::setIncludeRealEstateInForecast,
                         onEquityMeanReversionChanged = viewModel::setEquityMeanReversionEnabled,
                         onCryptoHalvingConfigChanged = viewModel::setCryptoHalvingConfig,
                         onTickerQueryChanged = viewModel::onTickerQueryChanged,
                         onFetchProjection = viewModel::fetchProjectionForSymbol,
+                        onLookupRealEstate = viewModel::lookupRealEstateValuation,
                         onResetLookup = viewModel::resetLookupState,
                         onSaveHolding = viewModel::saveHolding,
                         onDeleteHolding = viewModel::deleteHolding,

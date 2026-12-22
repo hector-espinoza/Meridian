@@ -23,18 +23,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,12 +51,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.verticalScroll
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetValuation
 import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.TimeRange
+import com.meridian.finance.ui.AssetDetailUiState
 import com.meridian.finance.ui.MeridianUiState
 import com.meridian.finance.ui.components.AllocationSegmentedBar
 import com.meridian.finance.ui.components.AnimatedHeroBalance
@@ -70,9 +76,11 @@ import java.util.Locale
 
 private val vestDateFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     uiState: MeridianUiState,
+    assetDetailState: AssetDetailUiState?,
     isVaultEncrypted: Boolean,
     onLockVaultNow: () -> Unit,
     onSelectTimeRange: (TimeRange) -> Unit,
@@ -83,6 +91,9 @@ fun DashboardScreen(
     onLoadSample: () -> Unit,
     onDismissSample: () -> Unit,
     onNavigateToProfileAdd: () -> Unit,
+    onOpenAssetDetail: (Long) -> Unit,
+    onCloseAssetDetail: () -> Unit,
+    onSelectDetailTimeRange: (TimeRange) -> Unit,
     onEditHolding: (AssetHolding) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -408,7 +419,7 @@ fun DashboardScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Market Value",
+                        text = "Tap for details",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -502,7 +513,7 @@ fun DashboardScreen(
                             valuation = valuation,
                             currency = currency,
                             hidden = hidden,
-                            onClick = { onEditHolding(valuation.holding) }
+                            onClick = { onOpenAssetDetail(valuation.holding.id) }
                         )
                         if (index < uiState.filteredValuations.lastIndex) {
                             HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.6f))
@@ -525,6 +536,365 @@ fun DashboardScreen(
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+
+    if (assetDetailState != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onCloseAssetDetail,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            AssetPerformanceDetailSheetContent(
+                detail = assetDetailState,
+                onSelectRange = onSelectDetailTimeRange,
+                onEdit = {
+                    val target = assetDetailState.valuation.holding
+                    onCloseAssetDetail()
+                    onEditHolding(target)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssetPerformanceDetailSheetContent(
+    detail: AssetDetailUiState,
+    onSelectRange: (TimeRange) -> Unit,
+    onEdit: () -> Unit
+) {
+    val extended = LocalMeridianColors.current
+    val valuation = detail.valuation
+    val holding = valuation.holding
+    val currency = detail.activeCurrency
+    val hidden = detail.hideBalances
+    val classColor = extended.colorForClass(holding.assetClass)
+
+    var scrubbedPoint by remember(holding.id, detail.selectedRange) { mutableStateOf<ChartPoint?>(null) }
+
+    val startValue = detail.chartSeries.firstOrNull()?.value ?: valuation.totalValueDisplay
+    val displayAmount = scrubbedPoint?.value ?: valuation.totalValueDisplay
+    val deltaAmount = if (scrubbedPoint != null) {
+        displayAmount - startValue
+    } else {
+        detail.periodChangeDisplay
+    }
+    val deltaPercent = if (scrubbedPoint != null && startValue > 0.0) {
+        (deltaAmount / startValue) * 100.0
+    } else {
+        detail.periodChangePercent
+    }
+    val isPositive = deltaAmount >= -0.004
+    val trendColor = if (isPositive) extended.positive else extended.negative
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Header: symbol, class badge, name & quick Edit button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(classColor)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = holding.symbol,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val badgeLabel = when {
+                            holding.isRealEstate -> "${holding.propertyCountry.shortLabel} Real Estate"
+                            holding.isUnvestedEquity -> "Vesting"
+                            else -> holding.assetClass.shortLabel
+                        }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = classColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(classColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = holding.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = onEdit,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Edit asset",
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Edit", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        // Hero value + interactive chart
+        SleekCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val heroLabel = scrubbedPoint?.label ?: when {
+                    holding.isRealEstate && holding.isMortgaged -> "Net Property Equity"
+                    holding.isRealEstate -> "Property Value"
+                    holding.isUnvestedEquity -> "Net Vesting Value"
+                    else -> "Position Value"
+                }
+                Text(
+                    text = heroLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (detail.selectedRange == TimeRange.LIVE) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(extended.positive.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        PulsingStatusDot(color = extended.positive, modifier = Modifier.size(6.dp))
+                        Text(
+                            text = "LIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = extended.positive
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            AnimatedHeroBalance(
+                amount = displayAmount,
+                currency = currency,
+                hidden = hidden
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "${
+                        Formatters.formatCurrency(deltaAmount, currency, hidden = hidden, signed = true)
+                    } (${Formatters.formatPercent(deltaPercent)})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = trendColor
+                )
+                Text(
+                    text = scrubbedPoint?.let { "since start" } ?: detail.selectedRange.label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            MeridianLineChart(
+                points = detail.chartSeries,
+                lineColor = trendColor,
+                height = 186.dp,
+                showConfidenceBand = false,
+                showLivePulse = detail.selectedRange == TimeRange.LIVE,
+                animationKey = "${holding.id}_${detail.selectedRange.name}",
+                onScrubPointChanged = { scrubbedPoint = it }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            PillSelectorRow(
+                items = TimeRange.entries,
+                selected = detail.selectedRange,
+                labelOf = { it.label },
+                onSelected = onSelectRange,
+                highlightDotPredicate = { it == TimeRange.LIVE }
+            )
+        }
+
+        // Contextual performance & asset details grid
+        if (holding.isRealEstate) {
+            val marketValDisplay = holding.propertyMarketValueUsd * detail.fxRateFromUsd
+            val mortgageDisplay = holding.effectiveMortgageBalanceUsd * detail.fxRateFromUsd
+            val paymentDisplay = holding.mortgageMonthlyPaymentUsd * detail.fxRateFromUsd
+            val ltvPct = if (holding.propertyMarketValueUsd > 0.0 && holding.isMortgaged) {
+                (holding.effectiveMortgageBalanceUsd / holding.propertyMarketValueUsd) * 100.0
+            } else {
+                0.0
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Market Valuation",
+                    value = Formatters.formatCompactCurrency(marketValDisplay, currency, hidden),
+                    subtext = holding.propertyCountry.displayName,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Mortgage Balance",
+                    value = if (holding.isMortgaged && holding.effectiveMortgageBalanceUsd > 0.0) {
+                        Formatters.formatCompactCurrency(mortgageDisplay, currency, hidden)
+                    } else {
+                        "Paid Off"
+                    },
+                    subtext = if (holding.isMortgaged && holding.effectiveMortgageBalanceUsd > 0.0) {
+                        "${String.format(Locale.US, "%.0f", ltvPct)}% LTV · ${String.format(Locale.US, "%.2f%%", holding.mortgageAnnualInterestRate * 100.0)} APR"
+                    } else {
+                        "100% property equity"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Appreciation Rate",
+                    value = "${Formatters.formatAnnualRate(holding.projectedAnnualRate)}/yr",
+                    subtext = holding.rateSource,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = if (holding.isMortgaged) "Monthly Payment" else "Portfolio Weight",
+                    value = if (holding.isMortgaged && holding.mortgageMonthlyPaymentUsd > 0.0) {
+                        "${Formatters.formatCurrency(paymentDisplay, currency, hidden)}/mo"
+                    } else if (holding.isMortgaged) {
+                        "30Y Est."
+                    } else {
+                        "${String.format(Locale.US, "%.1f", valuation.weightPercent)}%"
+                    },
+                    subtext = if (holding.isMortgaged) {
+                        "Weight: ${String.format(Locale.US, "%.1f", valuation.weightPercent)}%"
+                    } else {
+                        "Of total assets"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (holding.propertyAddress.isNotBlank()) {
+                SleekCard {
+                    Text(
+                        text = "PROPERTY ADDRESS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = holding.propertyAddress,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        } else {
+            val dayColor = if (valuation.dayChangeDisplay >= -0.004) extended.positive else extended.negative
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = if (valuation.isLiveQuoted) "Live Price" else "Unit Price",
+                    value = Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false),
+                    subtext = Formatters.formatPercent(valuation.dayChangePercent) + " 24h",
+                    subtextColor = dayColor,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = if (holding.isUnvestedEquity) "Net Shares" else "Quantity",
+                    value = Formatters.formatQuantity(valuation.effectiveQuantity),
+                    subtext = if (holding.isUnvestedEquity) {
+                        "${Formatters.formatQuantity(holding.quantity)} gross · ${(holding.taxWithholdingPercent * 100).toInt()}% tax"
+                    } else {
+                        "${String.format(Locale.US, "%.1f", valuation.weightPercent)}% of portfolio"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Today's P&L",
+                    value = Formatters.formatCurrency(
+                        valuation.dayChangeDisplay,
+                        currency,
+                        hidden = hidden,
+                        signed = true
+                    ),
+                    subtext = Formatters.formatPercent(valuation.dayChangePercent),
+                    subtextColor = dayColor,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Projected Rate",
+                    value = "${Formatters.formatAnnualRate(holding.projectedAnnualRate)}/yr",
+                    subtext = holding.rateSource,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (holding.isUnvestedEquity && holding.vestingEpochDay != null) {
+                val vestStr = LocalDate.ofEpochDay(holding.vestingEpochDay).format(vestDateFmt)
+                SleekCard {
+                    Text(
+                        text = "VESTING SCHEDULE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Vests on $vestStr · Auto-merges ${Formatters.formatQuantity(valuation.effectiveQuantity)} net shares after ${(holding.taxWithholdingPercent * 100).toInt()}% withholding.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -612,13 +982,26 @@ private fun AssetBreakdownRow(
                                 .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
+                    } else if (holding.isRealEstate) {
+                        Text(
+                            text = holding.propertyCountry.shortLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accentDot,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accentDot.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
                     }
                 }
-                val qtySubtitle = if (holding.isUnvestedEquity) {
-                    val vestStr = holding.vestingEpochDay?.let { LocalDate.ofEpochDay(it).format(vestDateFmt) } ?: "Scheduled"
-                    "${Formatters.formatQuantity(valuation.effectiveQuantity)} net · $vestStr"
-                } else {
-                    "${Formatters.formatQuantity(holding.quantity)} · ${holding.assetClass.shortLabel}"
+                val qtySubtitle = when {
+                    holding.isUnvestedEquity -> {
+                        val vestStr = holding.vestingEpochDay?.let { LocalDate.ofEpochDay(it).format(vestDateFmt) } ?: "Scheduled"
+                        "${Formatters.formatQuantity(valuation.effectiveQuantity)} net · $vestStr"
+                    }
+                    holding.isRealEstate && holding.isMortgaged -> "Equity · Mortgaged"
+                    holding.isRealEstate -> "Real Estate · Owned"
+                    else -> "${Formatters.formatQuantity(holding.quantity)} · ${holding.assetClass.shortLabel}"
                 }
                 Text(
                     text = qtySubtitle,
@@ -630,27 +1013,35 @@ private fun AssetBreakdownRow(
             }
         }
 
-        // Unit price & 24h change
+        // Unit price (or property market value) & 24h change
         Column(
             modifier = Modifier.weight(1.0f),
             horizontalAlignment = Alignment.End
         ) {
             Text(
-                text = Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false),
+                text = if (holding.isRealEstate) {
+                    Formatters.formatCompactCurrency(valuation.unitPriceDisplay, currency, hidden = hidden)
+                } else {
+                    Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false)
+                },
                 style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = Formatters.formatPercent(valuation.dayChangePercent),
+                text = if (holding.isRealEstate) {
+                    "${Formatters.formatAnnualRate(holding.projectedAnnualRate)}/yr"
+                } else {
+                    Formatters.formatPercent(valuation.dayChangePercent)
+                },
                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = dayColor,
                 maxLines = 1
             )
         }
 
-        // Total value & portfolio weight
+        // Total value (or net property equity) & portfolio weight
         Column(
             modifier = Modifier.weight(1.1f),
             horizontalAlignment = Alignment.End

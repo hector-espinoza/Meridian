@@ -6,11 +6,12 @@ import androidx.room.PrimaryKey
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.DailyCloseRecord
+import com.meridian.finance.domain.model.PropertyCountry
 
 /**
  * Stores non-sensitive portfolio asset metadata only: ticker/symbol, asset class, quantity,
- * expected annual growth rate, and last closed market price.
- * Never stores credentials, account numbers, bank links, or personally identifiable information.
+ * expected annual growth rate, last closed market price, and optional property valuation/mortgage
+ * parameters. Never stores credentials, account numbers, bank links, or PII.
  */
 @Entity(
     tableName = "assets",
@@ -31,7 +32,13 @@ data class AssetEntity(
     val createdAtEpochMs: Long,
     val isVesting: Boolean = false,
     val vestingEpochDay: Long? = null,
-    val taxWithholdingPercent: Double = 0.35
+    val taxWithholdingPercent: Double = 0.35,
+    val propertyCountry: String = PropertyCountry.US.code,
+    val propertyAddress: String = "",
+    val isMortgaged: Boolean = false,
+    val mortgageBalanceUsd: Double = 0.0,
+    val mortgageMonthlyPaymentUsd: Double = 0.0,
+    val mortgageAnnualInterestRate: Double = 0.065
 ) {
     fun toDomain(): AssetHolding = AssetHolding(
         id = id,
@@ -47,18 +54,26 @@ data class AssetEntity(
         createdAtEpochMs = createdAtEpochMs,
         isVesting = isVesting,
         vestingEpochDay = vestingEpochDay,
-        taxWithholdingPercent = taxWithholdingPercent
+        taxWithholdingPercent = taxWithholdingPercent,
+        propertyCountry = PropertyCountry.fromCode(propertyCountry),
+        propertyAddress = propertyAddress,
+        isMortgaged = isMortgaged,
+        mortgageBalanceUsd = mortgageBalanceUsd,
+        mortgageMonthlyPaymentUsd = mortgageMonthlyPaymentUsd,
+        mortgageAnnualInterestRate = mortgageAnnualInterestRate
     )
 
     companion object {
         fun fromDomain(holding: AssetHolding): AssetEntity {
             val isEquityVesting = holding.assetClass == AssetClass.STOCK_ETF && holding.isVesting
+            val isRealEstate = holding.assetClass == AssetClass.REAL_ESTATE
+            val isMortgaged = isRealEstate && holding.isMortgaged
             return AssetEntity(
                 id = holding.id,
                 symbol = holding.symbol.trim().uppercase(),
                 name = holding.name.trim(),
                 assetClassName = holding.assetClass.name,
-                quantity = holding.quantity,
+                quantity = if (isRealEstate) holding.quantity.coerceAtLeast(1.0) else holding.quantity,
                 projectedAnnualRate = holding.projectedAnnualRate,
                 rateSource = holding.rateSource,
                 manualUnitPriceUsd = holding.manualUnitPriceUsd,
@@ -67,7 +82,17 @@ data class AssetEntity(
                 createdAtEpochMs = holding.createdAtEpochMs,
                 isVesting = isEquityVesting,
                 vestingEpochDay = if (isEquityVesting) holding.vestingEpochDay else null,
-                taxWithholdingPercent = holding.taxWithholdingPercent.coerceIn(0.0, 0.90)
+                taxWithholdingPercent = holding.taxWithholdingPercent.coerceIn(0.0, 0.90),
+                propertyCountry = if (isRealEstate) holding.propertyCountry.code else PropertyCountry.US.code,
+                propertyAddress = if (isRealEstate) holding.propertyAddress.trim() else "",
+                isMortgaged = isMortgaged,
+                mortgageBalanceUsd = if (isMortgaged) holding.mortgageBalanceUsd.coerceAtLeast(0.0) else 0.0,
+                mortgageMonthlyPaymentUsd = if (isMortgaged) holding.mortgageMonthlyPaymentUsd.coerceAtLeast(0.0) else 0.0,
+                mortgageAnnualInterestRate = if (isMortgaged) {
+                    holding.mortgageAnnualInterestRate.coerceIn(0.0, 0.35)
+                } else {
+                    holding.propertyCountry.defaultMortgageApr
+                }
             )
         }
     }

@@ -216,7 +216,116 @@ object PortfolioCalculator {
         return (cycleBase * withinCycle).coerceAtLeast(0.001)
     }
 
+    data class RealEstateProjection(
+        val projectedPropertyValue: Double,
+        val remainingMortgage: Double,
+        val projectedEquity: Double,
+        val payoffMonth: Int?
+    )
+
+    /**
+     * Standard fixed-rate P&I monthly mortgage payment fallback when a user enters a mortgage
+     * balance and APR without specifying their monthly payment.
+     */
+    fun estimateStandardMonthlyPayment(
+        principal: Double,
+        annualInterestRate: Double,
+        termYears: Int = 30
+    ): Double {
+        if (principal <= 0.0) return 0.0
+        val months = (termYears.coerceAtLeast(1)) * 12
+        val apr = annualInterestRate.coerceIn(0.0, 0.35)
+        if (apr <= 0.0001) return principal / months
+        val r = apr / 12.0
+        val factor = (1.0 + r).pow(months)
+        return principal * (r * factor) / (factor - 1.0)
+    }
+
+    /**
+     * Projects future Real Estate property value, remaining mortgage balance (via exact monthly
+     * amortization), and net property equity (`max(0, propertyValue - remainingMortgage)`).
+     */
+    fun projectRealEstateEquity(
+        marketValueToday: Double,
+        mortgageBalanceToday: Double,
+        annualAppreciationRate: Double,
+        mortgageAnnualInterestRate: Double,
+        monthlyMortgagePayment: Double,
+        months: Int
+    ): RealEstateProjection {
+        val safeMarket = marketValueToday.coerceAtLeast(0.0)
+        val safeLoanStart = mortgageBalanceToday.coerceAtLeast(0.0)
+        if (months <= 0) {
+            return RealEstateProjection(
+                projectedPropertyValue = safeMarket,
+                remainingMortgage = safeLoanStart,
+                projectedEquity = (safeMarket - safeLoanStart).coerceAtLeast(0.0),
+                payoffMonth = if (safeLoanStart <= 0.01) 0 else null
+            )
+        }
+
+        val monthlyApprec = (1.0 + annualAppreciationRate.coerceIn(-0.20, 0.30)).pow(1.0 / 12.0) - 1.0
+        val projectedPropVal = safeMarket * (1.0 + monthlyApprec).pow(months)
+
+        var loan = safeLoanStart
+        var payoffMonth: Int? = if (loan <= 0.01) 0 else null
+        if (loan > 0.01) {
+            val monthlyRate = mortgageAnnualInterestRate.coerceIn(0.0, 0.35) / 12.0
+            val payment = if (monthlyMortgagePayment > 0.0) {
+                monthlyMortgagePayment
+            } else {
+                estimateStandardMonthlyPayment(loan, mortgageAnnualInterestRate)
+            }
+            for (m in 1..months) {
+                if (loan <= 0.01) break
+                val interest = loan * monthlyRate
+                val principalReduction = (payment - interest).coerceAtLeast(0.0)
+                loan = (loan - principalReduction).coerceAtLeast(0.0)
+                if (loan <= 0.01) {
+                    loan = 0.0
+                    payoffMonth = m
+                    break
+                }
+            }
+        }
+
+        return RealEstateProjection(
+            projectedPropertyValue = projectedPropVal.coerceAtLeast(0.0),
+            remainingMortgage = loan,
+            projectedEquity = (projectedPropVal - loan).coerceAtLeast(0.0),
+            payoffMonth = payoffMonth
+        )
+    }
+
+    private fun historicalRealEstateEquityUsd(holding: AssetHolding, yearsAgo: Double): Double {
+        val marketToday = holding.propertyMarketValueUsd
+        if (marketToday <= 0.0) return 0.0
+        val discountFactor = (1.0 + holding.projectedAnnualRate.coerceIn(-0.20, 0.30)).pow(yearsAgo)
+        val pastMarket = if (discountFactor > 0.0) marketToday / discountFactor else marketToday
+        if (!holding.isMortgaged || holding.effectiveMortgageBalanceUsd <= 0.0) {
+            return pastMarket.coerceAtLeast(0.0)
+        }
+        val monthsAgo = (yearsAgo * 12.0).toInt().coerceAtLeast(0)
+        var loan = holding.effectiveMortgageBalanceUsd
+        val monthlyRate = holding.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) / 12.0
+        val payment = if (holding.mortgageMonthlyPaymentUsd > 0.0) {
+            holding.mortgageMonthlyPaymentUsd
+        } else {
+            estimateStandardMonthlyPayment(loan, holding.mortgageAnnualInterestRate)
+        }
+        // Reverse-amortize safely backwards (capped at 95% of past market value so historical equity stays sensible)
+        for (m in 0 until monthsAgo) {
+            val prevLoan = (loan + payment) / (1.0 + monthlyRate)
+            if (prevLoan > loan) loan = prevLoan
+        }
+        val cappedPastLoan = min(loan, pastMarket * 0.95)
+        return (pastMarket - cappedPastLoan).coerceAtLeast(0.0)
+    }
+
     fun currentUnitPriceUsd(holding: AssetHolding, liveQuotes: Map<String, LiveQuote>): Double {
+        if (holding.isRealEstate) {
+            return holding.propertyMarketValueUsd
+        }
         if (!holding.assetClass.isMarketTracked) {
             return if (holding.manualUnitPriceUsd > 0.0) holding.manualUnitPriceUsd else 1.0
         }
@@ -226,6 +335,14 @@ object PortfolioCalculator {
             holding.lastClosePriceUsd > 0.0 -> holding.lastClosePriceUsd
             holding.manualUnitPriceUsd > 0.0 -> holding.manualUnitPriceUsd
             else -> 0.0
+        }
+    }
+
+    private fun currentTotalValueUsd(holding: AssetHolding, liveQuotes: Map<String, LiveQuote>): Double {
+        return if (holding.isRealEstate) {
+            holding.currentEquityUsd
+        } else {
+            currentUnitPriceUsd(holding, liveQuotes) * holding.effectiveQuantity
         }
     }
 
@@ -244,14 +361,34 @@ object PortfolioCalculator {
             val live = if (holding.assetClass.isMarketTracked) liveQuotes[key] else null
             val unitUsd = currentUnitPriceUsd(holding, liveQuotes)
             val effectiveQty = holding.effectiveQuantity
-            val totalUsd = unitUsd * effectiveQty
+            val totalUsd = currentTotalValueUsd(holding, liveQuotes)
             val dayChangeUsd = when {
                 live != null -> live.dayChangeUsd * effectiveQty
+                holding.isRealEstate -> {
+                    val dailyApprec = holding.propertyMarketValueUsd * (holding.projectedAnnualRate / 365.0)
+                    val dailyPrincipal = if (holding.isMortgaged && holding.effectiveMortgageBalanceUsd > 0.0) {
+                        val payment = if (holding.mortgageMonthlyPaymentUsd > 0.0) {
+                            holding.mortgageMonthlyPaymentUsd
+                        } else {
+                            estimateStandardMonthlyPayment(
+                                holding.effectiveMortgageBalanceUsd,
+                                holding.mortgageAnnualInterestRate
+                            )
+                        }
+                        val monthlyInterest = holding.effectiveMortgageBalanceUsd *
+                            (holding.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) / 12.0)
+                        ((payment - monthlyInterest).coerceAtLeast(0.0)) / 30.0
+                    } else {
+                        0.0
+                    }
+                    dailyApprec + dailyPrincipal
+                }
                 !holding.assetClass.isMarketTracked -> totalUsd * (holding.projectedAnnualRate / 365.0)
                 else -> 0.0
             }
             val dayChangePct = when {
                 live != null -> live.dayChangePercent
+                holding.isRealEstate -> if (totalUsd > 0.0) (dayChangeUsd / totalUsd) * 100.0 else 0.0
                 !holding.assetClass.isMarketTracked -> (holding.projectedAnnualRate / 365.0) * 100.0
                 else -> 0.0
             }
@@ -276,6 +413,35 @@ object PortfolioCalculator {
                 effectiveQuantity = holding.effectiveQuantity
             )
         }.sortedByDescending { it.totalValueUsd }
+    }
+
+    /**
+     * Builds a dedicated historical or intraday performance chart series for a single [holding]
+     * across any [TimeRange], using the exact same EOD/live/Real-Estate valuation model as the
+     * portfolio chart.
+     */
+    fun buildSingleAssetHistoricalSeries(
+        holding: AssetHolding,
+        eodHistoryBySymbol: Map<String, List<DailyCloseRecord>>,
+        liveQuotes: Map<String, LiveQuote>,
+        intradayBySymbol: Map<String, List<IntradayPoint>>,
+        range: TimeRange,
+        fxRateFromUsd: Double,
+        now: Instant = Instant.now()
+    ): List<ChartPoint> {
+        val symbolKey = holding.symbol.uppercase(Locale.US)
+        val filteredEod = eodHistoryBySymbol[symbolKey]?.let { mapOf(symbolKey to it) } ?: emptyMap()
+        val filteredIntraday = intradayBySymbol[symbolKey]?.let { mapOf(symbolKey to it) } ?: emptyMap()
+        return buildHistoricalSeries(
+            holdings = listOf(holding),
+            eodHistoryBySymbol = filteredEod,
+            liveQuotes = liveQuotes,
+            intradayBySymbol = filteredIntraday,
+            range = range,
+            fxRateFromUsd = fxRateFromUsd,
+            now = now,
+            includeVesting = true
+        )
     }
 
     fun buildHistoricalSeries(
@@ -318,7 +484,7 @@ object PortfolioCalculator {
         val targetDays: List<Long> = if (allHistoryDays.any { it >= startEpochDay }) {
             allHistoryDays.filter { it >= startEpochDay }
         } else {
-            // Synthesize evenly spaced calendar days for non-market holdings (e.g. cash/bonds only)
+            // Synthesize evenly spaced calendar days for non-market holdings (cash, bonds, real estate)
             val spanDays = max(5L, today.toEpochDay() - startEpochDay)
             val step = max(1L, spanDays / 40L)
             generateSequence(startEpochDay) { it + step }
@@ -337,17 +503,23 @@ object PortfolioCalculator {
 
             for (holding in activeHoldings) {
                 val symbol = holding.symbol.uppercase(Locale.US)
-                val priceUsd = if (holding.assetClass.isMarketTracked) {
-                    val series = lookupMaps[symbol].orEmpty()
-                    findPriceOnOrBefore(series, epochDay)
-                        ?: series.firstOrNull()?.closePriceUsd
-                        ?: currentUnitPriceUsd(holding, liveQuotes)
-                } else {
-                    val currentUnit = currentUnitPriceUsd(holding, liveQuotes)
-                    val discountFactor = (1.0 + holding.projectedAnnualRate).pow(yearsAgo)
-                    if (discountFactor > 0.0) currentUnit / discountFactor else currentUnit
+                val holdingValUsd = when {
+                    holding.isRealEstate -> historicalRealEstateEquityUsd(holding, yearsAgo)
+                    holding.assetClass.isMarketTracked -> {
+                        val series = lookupMaps[symbol].orEmpty()
+                        val priceUsd = findPriceOnOrBefore(series, epochDay)
+                            ?: series.firstOrNull()?.closePriceUsd
+                            ?: currentUnitPriceUsd(holding, liveQuotes)
+                        priceUsd * holding.effectiveQuantity
+                    }
+                    else -> {
+                        val currentUnit = currentUnitPriceUsd(holding, liveQuotes)
+                        val discountFactor = (1.0 + holding.projectedAnnualRate).pow(yearsAgo)
+                        val pastUnit = if (discountFactor > 0.0) currentUnit / discountFactor else currentUnit
+                        pastUnit * holding.effectiveQuantity
+                    }
                 }
-                totalUsd += priceUsd * holding.effectiveQuantity
+                totalUsd += holdingValUsd
             }
 
             val label = when (range) {
@@ -366,7 +538,7 @@ object PortfolioCalculator {
         }.toMutableList()
 
         // Append current ephemeral live valuation as the trailing point on longer charts without storing it
-        val liveTotalUsd = activeHoldings.sumOf { currentUnitPriceUsd(it, liveQuotes) * it.effectiveQuantity }
+        val liveTotalUsd = activeHoldings.sumOf { currentTotalValueUsd(it, liveQuotes) }
         val nowMs = now.toEpochMilli()
         if (rawPoints.isEmpty() || rawPoints.last().timestampEpochMs < nowMs - 3_600_000L) {
             rawPoints.add(
@@ -420,21 +592,24 @@ object PortfolioCalculator {
 
             for (holding in holdings) {
                 val symbol = holding.symbol.uppercase(Locale.US)
-                val unitPrice = if (holding.assetClass.isMarketTracked) {
-                    val series = sortedIntraday[symbol].orEmpty()
-                    if (series.isNotEmpty()) {
-                        findIntradayPriceOnOrBefore(series, ts)
-                            ?: series.first().priceUsd
-                    } else {
-                        val live = liveQuotes[symbol]
-                        val endPrice = currentUnitPriceUsd(holding, liveQuotes)
-                        val startPrice = live?.previousCloseUsd?.takeIf { it > 0.0 } ?: endPrice
-                        startPrice + (endPrice - startPrice) * progress
+                val holdingValUsd = when {
+                    holding.isRealEstate -> holding.currentEquityUsd
+                    holding.assetClass.isMarketTracked -> {
+                        val series = sortedIntraday[symbol].orEmpty()
+                        val unitPrice = if (series.isNotEmpty()) {
+                            findIntradayPriceOnOrBefore(series, ts)
+                                ?: series.first().priceUsd
+                        } else {
+                            val live = liveQuotes[symbol]
+                            val endPrice = currentUnitPriceUsd(holding, liveQuotes)
+                            val startPrice = live?.previousCloseUsd?.takeIf { it > 0.0 } ?: endPrice
+                            startPrice + (endPrice - startPrice) * progress
+                        }
+                        unitPrice * holding.effectiveQuantity
                     }
-                } else {
-                    currentUnitPriceUsd(holding, liveQuotes)
+                    else -> currentUnitPriceUsd(holding, liveQuotes) * holding.effectiveQuantity
                 }
-                totalUsd += unitPrice * holding.effectiveQuantity
+                totalUsd += holdingValUsd
             }
 
             val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(ts), MARKET_ZONE)
@@ -506,6 +681,9 @@ object PortfolioCalculator {
      *   month at net-of-tax shares and compounds from there.
      * - **Crypto (`CRYPTO`)**: Configurable 4-year halving cycle simulation (when enabled in
      *   [cryptoHalvingConfig]), anchored cleanly to today's live value, or standard compounding when disabled.
+     * - **Real Estate (`REAL_ESTATE`)**: Optional (controlled by [includeRealEstateInForecast]). Appreciates
+     *   market value at country-based residential rate while amortizing any mortgage monthly to compute
+     *   future property equity.
      * - **Cash & Fixed Income (`CASH_HYSA`, `BOND_CUSTOM`)**: Steady APY / fixed-yield compounding.
      */
     fun buildForecast(
@@ -516,23 +694,38 @@ object PortfolioCalculator {
         monthlyContributionDisplay: Double = 0.0,
         now: Instant = Instant.now(),
         includeVestingInForecast: Boolean = true,
+        includeRealEstateInForecast: Boolean = true,
         equityMeanReversionEnabled: Boolean = true,
         cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
     ): ForecastSummary {
+        val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
+        val excludedRealEstateCount = if (includeRealEstateInForecast) {
+            0
+        } else {
+            holdings.count { it.isRealEstate }
+        }
+        val filteredHoldings = if (includeRealEstateInForecast) {
+            holdings
+        } else {
+            holdings.filter { !it.isRealEstate }
+        }
+
         val valuations = buildValuations(
-            holdings = holdings,
+            holdings = filteredHoldings,
             liveQuotes = liveQuotes,
-            fxRateFromUsd = fxRateFromUsd,
+            fxRateFromUsd = safeFx,
             includeVesting = includeVestingInForecast
         )
         val totalMonths = horizon.years * 12
         val startDate = ZonedDateTime.ofInstant(now, MARKET_ZONE).toLocalDate()
+        val targetYear = startDate.plusYears(horizon.years.toLong()).year
         val startDateYears = startDate.year.toDouble() + (startDate.dayOfYear - 1).toDouble() / 365.25
         val safeContribution = monthlyContributionDisplay.coerceAtLeast(0.0)
 
         if (valuations.isEmpty()) {
             return ForecastSummary(
                 horizon = horizon,
+                targetYear = targetYear,
                 currentTotalDisplay = 0.0,
                 projectedBaseDisplay = 0.0,
                 projectedConservativeDisplay = 0.0,
@@ -545,7 +738,8 @@ object PortfolioCalculator {
                 estimatedAnnualYieldAtHorizonDisplay = 0.0,
                 monthlyContributionDisplay = safeContribution,
                 series = emptyList(),
-                assetRows = emptyList()
+                assetRows = emptyList(),
+                excludedRealEstateCount = excludedRealEstateCount
             )
         }
 
@@ -565,11 +759,18 @@ object PortfolioCalculator {
             if (vestMonths[idx] == 0) v.totalValueDisplay else 0.0
         }.sum()
 
-        // Allocate monthly contributions across vested holdings (or evenly if all are currently unvested)
+        // Allocate monthly DCA contributions across liquid vested holdings (excluding real estate if liquid holdings exist)
+        val liquidVestedTotal = valuations.mapIndexed { idx, v ->
+            if (vestMonths[idx] == 0 && !v.holding.isRealEstate) v.totalValueDisplay else 0.0
+        }.sum()
         val vestedTotalForWeights = currentTotal
         val weights = valuations.mapIndexed { idx, v ->
             when {
-                vestedTotalForWeights > 0.0 && vestMonths[idx] == 0 -> v.totalValueDisplay / vestedTotalForWeights
+                liquidVestedTotal > 0.0 && vestMonths[idx] == 0 && !v.holding.isRealEstate ->
+                    v.totalValueDisplay / liquidVestedTotal
+                liquidVestedTotal > 0.0 -> 0.0
+                vestedTotalForWeights > 0.0 && vestMonths[idx] == 0 ->
+                    v.totalValueDisplay / vestedTotalForWeights
                 vestedTotalForWeights > 0.0 -> 0.0
                 else -> 1.0 / valuations.size
             }
@@ -586,7 +787,6 @@ object PortfolioCalculator {
         ): Double {
             if (vestMonth > 0) {
                 if (months < vestMonth) return 0.0
-                // Underlying share price compounds from month 0 to `months`; net shares enter at vestMonth
                 var shareFactor = 1.0
                 for (m in 1..months) {
                     val yearElapsed = (m - 0.5) / 12.0
@@ -617,7 +817,7 @@ object PortfolioCalculator {
         ): Double {
             if (months == 0) return principalToday
             val baseIndexNow = cryptoCycleIndex(startDateYears, cfg)
-            var units = principalToday // normalized to 1.0 price at month 0
+            var units = principalToday
             for (m in 1..months) {
                 val tYears = startDateYears + m / 12.0
                 val relPrice = cryptoCycleIndex(tYears, cfg) / baseIndexNow
@@ -666,6 +866,7 @@ object PortfolioCalculator {
             val spread = when (h.assetClass) {
                 AssetClass.CASH_HYSA -> 0.0075
                 AssetClass.BOND_CUSTOM -> 0.0125
+                AssetClass.REAL_ESTATE -> 0.0125
                 AssetClass.STOCK_ETF -> 0.0225
                 AssetClass.CRYPTO -> 0.045
             }
@@ -694,6 +895,17 @@ object PortfolioCalculator {
                 } else {
                     projectStandard(valuation.totalValueDisplay, scenarioRate, contrib, months)
                 }
+                AssetClass.REAL_ESTATE -> {
+                    val reProj = projectRealEstateEquity(
+                        marketValueToday = h.propertyMarketValueUsd * safeFx,
+                        mortgageBalanceToday = h.effectiveMortgageBalanceUsd * safeFx,
+                        annualAppreciationRate = scenarioRate,
+                        mortgageAnnualInterestRate = h.mortgageAnnualInterestRate,
+                        monthlyMortgagePayment = h.mortgageMonthlyPaymentUsd * safeFx,
+                        months = months
+                    )
+                    reProj.projectedEquity + (contrib * months)
+                }
                 AssetClass.CASH_HYSA, AssetClass.BOND_CUSTOM -> {
                     projectStandard(valuation.totalValueDisplay, scenarioRate, contrib, months)
                 }
@@ -701,7 +913,7 @@ object PortfolioCalculator {
         }
 
         val stepMonths = when {
-            horizon.years <= 3 -> 1
+            horizon.years <= 4 -> 1
             horizon.years <= 10 -> 2
             else -> 4
         }
@@ -795,6 +1007,26 @@ object PortfolioCalculator {
                     val vestStr = LocalDate.ofEpochDay(h.vestingEpochDay).format(monthYearFormatter)
                     "Vests $vestStr · ${formatNetQty(h.effectiveQuantity)} net"
                 }
+                h.isRealEstate -> {
+                    if (!h.isMortgaged || h.effectiveMortgageBalanceUsd <= 0.0) {
+                        "${h.propertyCountry.shortLabel} $ratePctLabel · Owned"
+                    } else {
+                        val reProj = projectRealEstateEquity(
+                            marketValueToday = h.propertyMarketValueUsd * safeFx,
+                            mortgageBalanceToday = h.effectiveMortgageBalanceUsd * safeFx,
+                            annualAppreciationRate = h.projectedAnnualRate,
+                            mortgageAnnualInterestRate = h.mortgageAnnualInterestRate,
+                            monthlyMortgagePayment = h.mortgageMonthlyPaymentUsd * safeFx,
+                            months = totalMonths
+                        )
+                        if (reProj.remainingMortgage <= 0.01) {
+                            val payoffYear = startDate.plusMonths((reProj.payoffMonth ?: totalMonths).toLong()).year
+                            "${h.propertyCountry.shortLabel} $ratePctLabel · Paid off $payoffYear"
+                        } else {
+                            "${h.propertyCountry.shortLabel} $ratePctLabel · Amortizing"
+                        }
+                    }
+                }
                 h.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled -> {
                     val cyc = String.format(Locale.US, "%.0fY", cryptoHalvingConfig.cycleLengthYears)
                     val mult = String.format(Locale.US, "%.1fx", cryptoHalvingConfig.bullPeakMultiplier)
@@ -839,6 +1071,7 @@ object PortfolioCalculator {
 
         return ForecastSummary(
             horizon = horizon,
+            targetYear = targetYear,
             currentTotalDisplay = currentTotal,
             projectedBaseDisplay = projectedBase,
             projectedConservativeDisplay = projectedLow,
@@ -851,7 +1084,8 @@ object PortfolioCalculator {
             estimatedAnnualYieldAtHorizonDisplay = annualYieldAtHorizon,
             monthlyContributionDisplay = safeContribution,
             series = points,
-            assetRows = futureRows
+            assetRows = futureRows,
+            excludedRealEstateCount = excludedRealEstateCount
         )
     }
 

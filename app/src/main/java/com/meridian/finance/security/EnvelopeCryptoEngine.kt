@@ -154,8 +154,7 @@ object EnvelopeCryptoEngine {
     }
 
     /**
-     * Converts raw 32-byte DEK into SQLCipher's exact hex-key literal format (`x'...'`)
-     * for PRAGMA key / ATTACH DATABASE migrations without losing entropy.
+     * Converts raw 32-byte DEK into SQLCipher's `x'...'` hex-key literal format.
      */
     fun toSqlCipherHexKey(dek: ByteArray): String {
         val sb = StringBuilder(dek.size * 2 + 3)
@@ -166,6 +165,25 @@ object EnvelopeCryptoEngine {
         sb.append('\'')
         return sb.toString()
     }
+
+    /**
+     * Converts raw 32-byte DEK into an unambiguous 64-char lowercase hex ASCII passphrase
+     * (full 256-bit entropy, zero quote characters) used identically by SupportOpenHelperFactory
+     * and SQLCipher ATTACH DATABASE migrations.
+     */
+    fun toSqlCipherPassphrase(dek: ByteArray): String {
+        val sb = StringBuilder(dek.size * 2)
+        for (b in dek) {
+            sb.append(String.format("%02x", b))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Encodes the 32-byte DEK as ASCII hex bytes for SQLCipher nativeKey / SupportOpenHelperFactory.
+     */
+    fun toSqlCipherKeyBytes(dek: ByteArray): ByteArray =
+        toSqlCipherPassphrase(dek).toByteArray(StandardCharsets.US_ASCII)
 
     /**
      * Computes progressive anti-brute-force lockout duration in seconds after repeated wrong PINs.

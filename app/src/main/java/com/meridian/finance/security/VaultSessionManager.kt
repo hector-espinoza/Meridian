@@ -122,7 +122,10 @@ class VaultSessionManager(
             }
 
             val encryptedDb = withContext(Dispatchers.IO) {
-                MeridianDatabase.open(context, dek)
+                val db = MeridianDatabase.open(context, dek)
+                // Verify Room + SQLCipher open the migrated schema cleanly before flipping vault metadata
+                db.openHelper.readableDatabase
+                db
             }
             metadataStore.saveEnabledVault(pinSlot = pinSlot, screenPrivacy = true)
             replaceActiveDek(dek)

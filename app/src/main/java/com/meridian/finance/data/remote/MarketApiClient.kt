@@ -6,6 +6,8 @@ import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.DailyCloseRecord
 import com.meridian.finance.domain.model.IntradayPoint
 import com.meridian.finance.domain.model.LiveQuote
+import com.meridian.finance.domain.model.PropertyCountry
+import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.TickerSuggestion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -365,6 +367,160 @@ class MarketApiClient(
             if (!responseBody.isNullOrBlank()) return responseBody
         }
         return null
+    }
+
+    /**
+     * Public, key-free Real Estate address verification & valuation lookup:
+     * 1. Normalizes US or Mexico addresses via OpenStreetMap Nominatim (public, no API key).
+     * 2. For US addresses with a 5-digit ZIP code, queries US Census ACS 5-Year (`B25077_001E`)
+     *    for the ZIP-code median owner-occupied home valuation (USD).
+     * 3. Whenever public valuation data isn't available (including Mexico addresses or offline),
+     *    gracefully returns `isPublicEstimateAvailable = false` so the UI prompts the user for
+     *    their estimated property market value while pre-filling the country's appreciation rate.
+     */
+    suspend fun lookupRealEstateValuation(
+        rawAddress: String,
+        country: PropertyCountry
+    ): RealEstateLookupResult = withContext(Dispatchers.IO) {
+        val trimmed = rawAddress.trim()
+        val cc = country.code.lowercase(Locale.US)
+
+        var normalizedAddress = trimmed
+        var postalCode = extractPostalCode(trimmed, country)
+        var cityOrNeighborhood: String? = null
+        var roadLabel: String? = null
+        var geocoded = false
+
+        if (trimmed.isNotEmpty()) {
+            val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
+            val nomUrl = "https://nominatim.openstreetmap.org/search?q=$encoded&countrycodes=$cc&format=json&addressdetails=1&limit=1"
+            val nomReq = Request.Builder()
+                .url(nomUrl)
+                .header("User-Agent", "MeridianFinanceAndroid/0.3 (personal-finance-tracker)")
+                .header("Accept", "application/json")
+                .build()
+
+            runCatching {
+                httpClient.newCall(nomReq).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching
+                    val body = resp.body?.string() ?: return@runCatching
+                    val arr = json.parseToJsonElement(body).jsonArray
+                    val first = arr.firstOrNull()?.jsonObject ?: return@runCatching
+                    geocoded = true
+                    first["display_name"]?.jsonPrimitive?.content?.let { normalizedAddress = it }
+                    val addr = first["address"]?.jsonObject
+                    if (addr != null) {
+                        val house = addr["house_number"]?.jsonPrimitive?.content
+                        val road = addr["road"]?.jsonPrimitive?.content
+                        roadLabel = listOfNotNull(house, road).joinToString(" ").takeIf { it.isNotBlank() }
+                        cityOrNeighborhood = addr["city"]?.jsonPrimitive?.content
+                            ?: addr["town"]?.jsonPrimitive?.content
+                            ?: addr["suburb"]?.jsonPrimitive?.content
+                            ?: addr["municipality"]?.jsonPrimitive?.content
+                            ?: addr["state"]?.jsonPrimitive?.content
+                        val foundPostcode = addr["postcode"]?.jsonPrimitive?.content
+                        if (!foundPostcode.isNullOrBlank()) {
+                            postalCode = extractPostalCode(foundPostcode, country) ?: foundPostcode.trim()
+                        }
+                    }
+                }
+            }
+        }
+
+        val suggestedName = when {
+            !roadLabel.isNullOrBlank() && !cityOrNeighborhood.isNullOrBlank() ->
+                "$roadLabel, $cityOrNeighborhood"
+            !cityOrNeighborhood.isNullOrBlank() ->
+                "Property in $cityOrNeighborhood"
+            trimmed.isNotBlank() -> trimmed.take(42)
+            else -> "${country.shortLabel} Property"
+        }
+
+        val suggestedSymbol = buildPropertySymbol(country, postalCode, cityOrNeighborhood)
+
+        // Query public US Census ACS 5-Year median home value for US 5-digit ZIP codes
+        val zip = postalCode
+        if (country == PropertyCountry.US && zip != null && zip.matches(Regex("\\d{5}"))) {
+            val censusVal = fetchUsCensusZipMedianHomeValue(zip)
+            if (censusVal != null && censusVal > 10_000.0) {
+                return@withContext RealEstateLookupResult(
+                    normalizedAddress = normalizedAddress,
+                    suggestedName = suggestedName,
+                    suggestedSymbol = suggestedSymbol,
+                    country = country,
+                    postalCode = zip,
+                    estimatedMarketValueUsd = censusVal,
+                    defaultAnnualAppreciationRate = country.defaultAppreciationRate,
+                    valuationSource = "US Census ACS ZIP $zip median",
+                    isPublicEstimateAvailable = true,
+                    note = "Loaded US Census median home valuation for ZIP $zip. You can refine this to your specific property's estimated market value."
+                )
+            }
+        }
+
+        val note = when {
+            country == PropertyCountry.MX && geocoded ->
+                "Address located in Mexico. Public per-address valuation data isn't available for Mexico — please enter your estimated property market value (USD) below."
+            country == PropertyCountry.MX ->
+                "Public per-address valuation data isn't available for Mexico — please enter your estimated property market value (USD) below."
+            geocoded ->
+                "Address verified, but no public ZIP-level valuation was returned. Please enter your estimated property market value (USD) below."
+            else ->
+                "Public valuation data isn't available for this address right now — please enter your estimated property market value (USD) below."
+        }
+
+        RealEstateLookupResult(
+            normalizedAddress = normalizedAddress,
+            suggestedName = suggestedName,
+            suggestedSymbol = suggestedSymbol,
+            country = country,
+            postalCode = postalCode,
+            estimatedMarketValueUsd = null,
+            defaultAnnualAppreciationRate = country.defaultAppreciationRate,
+            valuationSource = country.appreciationSource,
+            isPublicEstimateAvailable = false,
+            note = note
+        )
+    }
+
+    private fun fetchUsCensusZipMedianHomeValue(zip5: String): Double? {
+        val url = "https://api.census.gov/data/2023/acs/acs5?get=B25077_001E,NAME&for=zip+code+tabulation+area:$zip5"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "MeridianFinanceAndroid/0.3 (personal-finance-tracker)")
+            .header("Accept", "application/json")
+            .build()
+        return runCatching {
+            httpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val raw = resp.body?.string() ?: return@runCatching null
+                val rows = json.parseToJsonElement(raw).jsonArray
+                if (rows.size < 2) return@runCatching null
+                val dataRow = rows[1].jsonArray
+                val valueStr = dataRow.firstOrNull()?.jsonPrimitive?.content ?: return@runCatching null
+                val parsed = valueStr.toDoubleOrNull() ?: return@runCatching null
+                if (parsed > 0.0) parsed else null
+            }
+        }.getOrNull()
+    }
+
+    private fun extractPostalCode(text: String, country: PropertyCountry): String? {
+        val match = Regex("\\b(\\d{5})(?:-\\d{4})?\\b").find(text)
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    private fun buildPropertySymbol(
+        country: PropertyCountry,
+        postalCode: String?,
+        city: String?
+    ): String {
+        val prefix = if (country == PropertyCountry.MX) "MX" else "RE"
+        val suffix = when {
+            !postalCode.isNullOrBlank() -> postalCode.filter { it.isLetterOrDigit() }.take(5)
+            !city.isNullOrBlank() -> city.filter { it.isLetter() }.uppercase(Locale.US).take(4)
+            else -> "HOME"
+        }
+        return "$prefix-${suffix.ifBlank { "HOME" }}"
     }
 
     private fun normalizeSymbol(raw: String, assetClass: AssetClass): String {

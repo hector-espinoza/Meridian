@@ -5,6 +5,7 @@ import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.UserPreferences
 import kotlinx.serialization.Serializable
@@ -29,7 +30,13 @@ data class BackupHoldingDto(
     val lastCloseEpochDay: Long = 0L,
     val isVesting: Boolean = false,
     val vestingEpochDay: Long? = null,
-    val taxWithholdingPercent: Double = 0.35
+    val taxWithholdingPercent: Double = 0.35,
+    val propertyCountryCode: String = PropertyCountry.US.code,
+    val propertyAddress: String = "",
+    val isMortgaged: Boolean = false,
+    val mortgageBalanceUsd: Double = 0.0,
+    val mortgageMonthlyPaymentUsd: Double = 0.0,
+    val mortgageAnnualInterestRate: Double = 0.065
 )
 
 @Serializable
@@ -41,6 +48,7 @@ data class BackupSettingsDto(
     val hideBalances: Boolean = false,
     val includeVestingInDashboard: Boolean = false,
     val includeVestingInForecast: Boolean = true,
+    val includeRealEstateInForecast: Boolean = true,
     val equityMeanReversionEnabled: Boolean = true,
     val cryptoHalvingEnabled: Boolean = true,
     val cryptoHalvingStartYear: Int = 2024,
@@ -112,7 +120,7 @@ object EncryptedBackupManager {
         }
 
         val payload = BackupPayloadDto(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAtEpochMs = nowEpochMs,
             holdings = holdings.map { h ->
                 BackupHoldingDto(
@@ -127,7 +135,13 @@ object EncryptedBackupManager {
                     lastCloseEpochDay = h.lastCloseEpochDay,
                     isVesting = h.isUnvestedEquity,
                     vestingEpochDay = if (h.isUnvestedEquity) h.vestingEpochDay else null,
-                    taxWithholdingPercent = h.taxWithholdingPercent.coerceIn(0.0, 0.90)
+                    taxWithholdingPercent = h.taxWithholdingPercent.coerceIn(0.0, 0.90),
+                    propertyCountryCode = h.propertyCountry.code,
+                    propertyAddress = if (h.isRealEstate) h.propertyAddress else "",
+                    isMortgaged = h.isRealEstate && h.isMortgaged,
+                    mortgageBalanceUsd = if (h.isRealEstate && h.isMortgaged) h.mortgageBalanceUsd.coerceAtLeast(0.0) else 0.0,
+                    mortgageMonthlyPaymentUsd = if (h.isRealEstate && h.isMortgaged) h.mortgageMonthlyPaymentUsd.coerceAtLeast(0.0) else 0.0,
+                    mortgageAnnualInterestRate = if (h.isRealEstate && h.isMortgaged) h.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) else h.propertyCountry.defaultMortgageApr
                 )
             },
             settings = BackupSettingsDto(
@@ -138,6 +152,7 @@ object EncryptedBackupManager {
                 hideBalances = preferences.hideBalances,
                 includeVestingInDashboard = preferences.includeVestingInDashboard,
                 includeVestingInForecast = preferences.includeVestingInForecast,
+                includeRealEstateInForecast = preferences.includeRealEstateInForecast,
                 equityMeanReversionEnabled = preferences.equityMeanReversionEnabled,
                 cryptoHalvingEnabled = preferences.cryptoHalvingConfig.enabled,
                 cryptoHalvingStartYear = preferences.cryptoHalvingConfig.startYear,
@@ -235,12 +250,15 @@ object EncryptedBackupManager {
                     val ac = AssetClass.entries.firstOrNull { it.name == dto.assetClassName }
                         ?: AssetClass.STOCK_ETF
                     val isEquityVesting = ac == AssetClass.STOCK_ETF && dto.isVesting
+                    val isRealEstate = ac == AssetClass.REAL_ESTATE
+                    val isMortgaged = isRealEstate && dto.isMortgaged
+                    val country = PropertyCountry.fromCode(dto.propertyCountryCode)
                     AssetHolding(
                         id = 0L,
                         symbol = dto.symbol.trim().uppercase(),
                         name = dto.name.trim().ifBlank { dto.symbol.trim().uppercase() },
                         assetClass = ac,
-                        quantity = dto.quantity,
+                        quantity = if (isRealEstate) dto.quantity.coerceAtLeast(1.0) else dto.quantity,
                         projectedAnnualRate = dto.projectedAnnualRate.coerceIn(-0.50, 1.0),
                         rateSource = dto.rateSource.ifBlank { "Restored from backup" },
                         manualUnitPriceUsd = dto.manualUnitPriceUsd.coerceAtLeast(0.0),
@@ -249,7 +267,13 @@ object EncryptedBackupManager {
                         createdAtEpochMs = nowMs + idx,
                         isVesting = isEquityVesting,
                         vestingEpochDay = if (isEquityVesting) dto.vestingEpochDay else null,
-                        taxWithholdingPercent = dto.taxWithholdingPercent.coerceIn(0.0, 0.90)
+                        taxWithholdingPercent = dto.taxWithholdingPercent.coerceIn(0.0, 0.90),
+                        propertyCountry = country,
+                        propertyAddress = if (isRealEstate) dto.propertyAddress.trim() else "",
+                        isMortgaged = isMortgaged,
+                        mortgageBalanceUsd = if (isMortgaged) dto.mortgageBalanceUsd.coerceAtLeast(0.0) else 0.0,
+                        mortgageMonthlyPaymentUsd = if (isMortgaged) dto.mortgageMonthlyPaymentUsd.coerceAtLeast(0.0) else 0.0,
+                        mortgageAnnualInterestRate = if (isMortgaged) dto.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) else country.defaultMortgageApr
                     )
                 }
 
@@ -265,6 +289,7 @@ object EncryptedBackupManager {
                     hideBalances = s.hideBalances,
                     includeVestingInDashboard = s.includeVestingInDashboard,
                     includeVestingInForecast = s.includeVestingInForecast,
+                    includeRealEstateInForecast = s.includeRealEstateInForecast,
                     equityMeanReversionEnabled = s.equityMeanReversionEnabled,
                     cryptoHalvingConfig = CryptoHalvingConfig(
                         enabled = s.cryptoHalvingEnabled,

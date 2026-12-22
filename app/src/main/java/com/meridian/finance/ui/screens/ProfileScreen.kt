@@ -66,12 +66,15 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.meridian.finance.domain.calculator.PortfolioCalculator
 import com.meridian.finance.domain.model.AccentPalette
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.PropertyCountry
+import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.security.EncryptedBackupManager
 import com.meridian.finance.security.EnvelopeCryptoEngine
@@ -122,10 +125,12 @@ fun ProfileScreen(
     onLiveRefreshSecondsChanged: (Int) -> Unit,
     onIncludeVestingInDashboardChanged: (Boolean) -> Unit,
     onIncludeVestingInForecastChanged: (Boolean) -> Unit,
+    onIncludeRealEstateInForecastChanged: (Boolean) -> Unit,
     onEquityMeanReversionChanged: (Boolean) -> Unit,
     onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit,
     onTickerQueryChanged: (String, AssetClass) -> Unit,
     onFetchProjection: (String, AssetClass, (AssetLookupResult) -> Unit) -> Unit,
+    onLookupRealEstate: (String, PropertyCountry, (RealEstateLookupResult) -> Unit) -> Unit,
     onResetLookup: () -> Unit,
     onSaveHolding: (AssetHolding) -> Unit,
     onDeleteHolding: (Long) -> Unit,
@@ -251,7 +256,7 @@ fun ProfileScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Holdings, vesting, crypto cycles, theme & vault",
+                    text = "Holdings, real estate, vesting, crypto cycles & vault",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -273,7 +278,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Tap any holding to edit, buy more, or set vesting",
+                            text = "Tap any holding to edit, buy more, or update property",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -301,7 +306,7 @@ fun ProfileScreen(
 
                 if (uiState.holdings.isEmpty()) {
                     Text(
-                        text = "No assets configured yet. Tap Add to look up a stock, ETF, crypto ticker, or add cash/bonds.",
+                        text = "No assets configured yet. Tap Add to look up a stock, ETF, crypto ticker, real estate property, or cash/bonds.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -352,6 +357,17 @@ fun ProfileScreen(
                                                 .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
                                                 .padding(horizontal = 6.dp, vertical = 1.dp)
                                         )
+                                    } else if (holding.isRealEstate) {
+                                        val reColor = extended.colorForClass(AssetClass.REAL_ESTATE)
+                                        Text(
+                                            text = "${holding.propertyCountry.shortLabel} Property",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = reColor,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(reColor.copy(alpha = 0.16f))
+                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
                                     }
                                 }
                                 if (holding.isUnvestedEquity) {
@@ -368,6 +384,32 @@ fun ProfileScreen(
                                     )
                                     Text(
                                         text = "Vests $vestDateStr · Auto-merges into vested ${holding.symbol}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else if (holding.isRealEstate) {
+                                    val fx = uiState.fxRateFromUsd
+                                    val cur = uiState.activeCurrency
+                                    val hid = prefs.hideBalances
+                                    val eqStr = Formatters.formatCompactCurrency(holding.currentEquityUsd * fx, cur, hid)
+                                    val valStr = Formatters.formatCompactCurrency(holding.propertyMarketValueUsd * fx, cur, hid)
+                                    val primarySub = if (holding.isMortgaged && holding.effectiveMortgageBalanceUsd > 0.0) {
+                                        val loanStr = Formatters.formatCompactCurrency(holding.effectiveMortgageBalanceUsd * fx, cur, hid)
+                                        "Equity $eqStr ($valStr − $loanStr loan)"
+                                    } else {
+                                        "Owned · $valStr · ${holding.name}"
+                                    }
+                                    Text(
+                                        text = primarySub,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = holding.propertyAddress.ifBlank { holding.rateSource },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                         maxLines = 1,
@@ -422,15 +464,17 @@ fun ProfileScreen(
             }
         }
 
-        // Equity Vesting & Forecast Projection Rules Card
+        // Equity Vesting, Real Estate & Forecast Projection Rules Card
         item {
             ProjectionRulesCard(
                 includeVestingInDashboard = prefs.includeVestingInDashboard,
                 includeVestingInForecast = prefs.includeVestingInForecast,
+                includeRealEstateInForecast = prefs.includeRealEstateInForecast,
                 equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
                 cryptoHalvingConfig = prefs.cryptoHalvingConfig,
                 onIncludeVestingInDashboardChanged = onIncludeVestingInDashboardChanged,
                 onIncludeVestingInForecastChanged = onIncludeVestingInForecastChanged,
+                onIncludeRealEstateInForecastChanged = onIncludeRealEstateInForecastChanged,
                 onEquityMeanReversionChanged = onEquityMeanReversionChanged,
                 onCryptoHalvingConfigChanged = onCryptoHalvingConfigChanged
             )
@@ -1105,8 +1149,11 @@ fun ProfileScreen(
             AddEditAssetSheetContent(
                 initialHolding = editingHolding,
                 lookupState = lookupState,
+                targetCurrency = prefs.targetCurrency,
+                targetFxRate = uiState.targetCurrencyRateFromUsd,
                 onTickerQueryChanged = onTickerQueryChanged,
                 onFetchProjection = onFetchProjection,
+                onLookupRealEstate = onLookupRealEstate,
                 onSave = { holding ->
                     onSaveHolding(holding)
                     showAssetSheet = false
@@ -1298,10 +1345,12 @@ fun ProfileScreen(
 private fun ProjectionRulesCard(
     includeVestingInDashboard: Boolean,
     includeVestingInForecast: Boolean,
+    includeRealEstateInForecast: Boolean,
     equityMeanReversionEnabled: Boolean,
     cryptoHalvingConfig: CryptoHalvingConfig,
     onIncludeVestingInDashboardChanged: (Boolean) -> Unit,
     onIncludeVestingInForecastChanged: (Boolean) -> Unit,
+    onIncludeRealEstateInForecastChanged: (Boolean) -> Unit,
     onEquityMeanReversionChanged: (Boolean) -> Unit,
     onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit
 ) {
@@ -1329,13 +1378,13 @@ private fun ProjectionRulesCard(
 
     SleekCard {
         Text(
-            text = "Equity Vesting & Projections",
+            text = "Projection & Valuation Rules",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Control how unvested grants, equity compounding, and crypto halving cycles behave",
+            text = "Control unvested equity, real estate forecasts, compounding realism, and crypto halving cycles",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1391,6 +1440,35 @@ private fun ProjectionRulesCard(
             Switch(
                 checked = includeVestingInForecast,
                 onCheckedChange = onIncludeVestingInForecastChanged
+            )
+        }
+
+        HorizontalDivider(
+            color = extended.cardBorder.copy(alpha = 0.6f),
+            modifier = Modifier.padding(vertical = 10.dp)
+        )
+
+        // Real Estate in Forecast toggle
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Include Real Estate in Forecast",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Projects property equity with US/MX appreciation & mortgage paydown",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = includeRealEstateInForecast,
+                onCheckedChange = onIncludeRealEstateInForecastChanged
             )
         }
 
@@ -1643,8 +1721,11 @@ private fun ProjectionRulesCard(
 private fun AddEditAssetSheetContent(
     initialHolding: AssetHolding?,
     lookupState: AssetLookupUiState,
+    targetCurrency: CurrencyCode,
+    targetFxRate: Double,
     onTickerQueryChanged: (String, AssetClass) -> Unit,
     onFetchProjection: (String, AssetClass, (AssetLookupResult) -> Unit) -> Unit,
+    onLookupRealEstate: (String, PropertyCountry, (RealEstateLookupResult) -> Unit) -> Unit,
     onSave: (AssetHolding) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -1662,16 +1743,24 @@ private fun AddEditAssetSheetContent(
         mutableStateOf(QuantityEditMode.SET_TOTAL)
     }
     var quantityText by remember(initialHolding) {
-        mutableStateOf(initialHolding?.quantity?.let { Formatters.formatQuantity(it).replace(",", "") } ?: "")
+        mutableStateOf(
+            when {
+                initialHolding?.isRealEstate == true -> "1"
+                initialHolding != null -> Formatters.formatQuantity(initialHolding.quantity).replace(",", "")
+                else -> ""
+            }
+        )
     }
     var unitPriceText by remember(initialHolding) {
         mutableStateOf(
             when {
+                initialHolding?.isRealEstate == true ->
+                    String.format(Locale.US, "%.0f", initialHolding.propertyMarketValueUsd)
                 initialHolding != null && initialHolding.lastClosePriceUsd > 0.0 ->
                     String.format(Locale.US, "%.2f", initialHolding.lastClosePriceUsd)
                 initialHolding != null && initialHolding.manualUnitPriceUsd > 0.0 ->
                     String.format(Locale.US, "%.2f", initialHolding.manualUnitPriceUsd)
-                !assetClass.isMarketTracked -> "1.00"
+                !assetClass.isMarketTracked && assetClass != AssetClass.REAL_ESTATE -> "1.00"
                 else -> ""
             }
         )
@@ -1707,12 +1796,55 @@ private fun AddEditAssetSheetContent(
             )
         )
     }
+
+    // Real Estate fields
+    var propertyCountry by remember(initialHolding) {
+        mutableStateOf(initialHolding?.propertyCountry ?: PropertyCountry.US)
+    }
+    var propertyAddress by remember(initialHolding) {
+        mutableStateOf(initialHolding?.propertyAddress ?: "")
+    }
+    var propertyLookupNote by remember(initialHolding) {
+        mutableStateOf<String?>(null)
+    }
+    var isMortgaged by remember(initialHolding) {
+        mutableStateOf(initialHolding?.isMortgaged ?: false)
+    }
+    var mortgageBalanceText by remember(initialHolding) {
+        mutableStateOf(
+            if (initialHolding?.isMortgaged == true && initialHolding.mortgageBalanceUsd > 0.0) {
+                String.format(Locale.US, "%.0f", initialHolding.mortgageBalanceUsd)
+            } else {
+                ""
+            }
+        )
+    }
+    var mortgageMonthlyPaymentText by remember(initialHolding) {
+        mutableStateOf(
+            if (initialHolding?.isMortgaged == true && initialHolding.mortgageMonthlyPaymentUsd > 0.0) {
+                String.format(Locale.US, "%.0f", initialHolding.mortgageMonthlyPaymentUsd)
+            } else {
+                ""
+            }
+        )
+    }
+    var mortgageAprText by remember(initialHolding) {
+        mutableStateOf(
+            String.format(
+                Locale.US,
+                "%.2f",
+                (initialHolding?.mortgageAnnualInterestRate ?: PropertyCountry.US.defaultMortgageApr) * 100.0
+            )
+        )
+    }
+
     var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     // Live computed resulting quantity when editing via + Buy / - Sell / Set Total
     val parsedInputQty = quantityText.trim().toDoubleOrNull()
     val resultingQuantity: Double? = when {
+        assetClass == AssetClass.REAL_ESTATE -> 1.0
         parsedInputQty == null -> null
         initialHolding == null || quantityEditMode == QuantityEditMode.SET_TOTAL -> parsedInputQty
         quantityEditMode == QuantityEditMode.BUY_ADD -> initialHolding.quantity + parsedInputQty
@@ -1748,10 +1880,22 @@ private fun AddEditAssetSheetContent(
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             assetClass = ac
+                            validationError = null
                             if (ac != AssetClass.STOCK_ETF) {
                                 isVesting = false
                             }
-                            if (initialHolding == null) {
+                            if (ac == AssetClass.REAL_ESTATE) {
+                                quantityText = "1"
+                                if (initialHolding == null) {
+                                    ratePercentText = String.format(
+                                        Locale.US,
+                                        "%.1f",
+                                        propertyCountry.defaultAppreciationRate * 100.0
+                                    )
+                                    rateSource = propertyCountry.appreciationSource
+                                    if (unitPriceText == "1.00") unitPriceText = ""
+                                }
+                            } else if (initialHolding == null) {
                                 ratePercentText = String.format(Locale.US, "%.1f", ac.defaultAnnualRate * 100.0)
                                 rateSource = "Default ${ac.shortLabel} benchmark"
                                 if (!ac.isMarketTracked && unitPriceText.isBlank()) {
@@ -1781,49 +1925,119 @@ private fun AddEditAssetSheetContent(
             }
         }
 
-        // Ticker / Label + Live Web Projection Query Button
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = symbol,
-                onValueChange = { input ->
-                    symbol = input.uppercase(Locale.US)
-                    validationError = null
-                    onTickerQueryChanged(input, assetClass)
-                },
-                label = {
-                    Text(
-                        when (assetClass) {
-                            AssetClass.STOCK_ETF -> "Ticker (e.g. VOO, AAPL)"
-                            AssetClass.CRYPTO -> "Coin (e.g. BTC-USD, ETH)"
-                            AssetClass.CASH_HYSA -> "Label (e.g. HYSA)"
-                            AssetClass.BOND_CUSTOM -> "Label (e.g. TBILL)"
-                        }
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                modifier = Modifier.weight(1f)
+        if (assetClass == AssetClass.REAL_ESTATE) {
+            // Real Estate Market Country Selector (US vs Mexico)
+            Text(
+                text = "Property Market",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PropertyCountry.entries.forEach { country ->
+                    val selected = propertyCountry == country
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                propertyCountry = country
+                                propertyLookupNote = null
+                                if (initialHolding == null || !initialHolding.isRealEstate) {
+                                    ratePercentText = String.format(
+                                        Locale.US,
+                                        "%.1f",
+                                        country.defaultAppreciationRate * 100.0
+                                    )
+                                    rateSource = country.appreciationSource
+                                    mortgageAprText = String.format(
+                                        Locale.US,
+                                        "%.2f",
+                                        country.defaultMortgageApr * 100.0
+                                    )
+                                }
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else LocalMeridianColors.current.cardBorder
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = country.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = "Avg ${String.format(Locale.US, "%.1f%%", country.defaultAppreciationRate * 100.0)}/yr",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
 
-            if (assetClass.isMarketTracked) {
+            // Address input + Public Market Valuation Lookup Button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = propertyAddress,
+                    onValueChange = {
+                        propertyAddress = it
+                        validationError = null
+                    },
+                    label = {
+                        Text(
+                            if (propertyCountry == PropertyCountry.US) {
+                                "Address or ZIP (e.g. Austin, TX 78701)"
+                            } else {
+                                "Address in Mexico (e.g. Polanco, CDMX)"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+
                 Button(
                     onClick = {
-                        onFetchProjection(symbol, assetClass) { result ->
-                            symbol = result.symbol
-                            name = result.name
-                            assetClass = result.assetClass
-                            if (result.currentPriceUsd > 0.0) {
-                                unitPriceText = String.format(Locale.US, "%.2f", result.currentPriceUsd)
+                        onLookupRealEstate(propertyAddress, propertyCountry) { res ->
+                            propertyLookupNote = res.note
+                            if (symbol.isBlank()) symbol = res.suggestedSymbol
+                            if (name.isBlank()) name = res.suggestedName
+                            if (res.estimatedMarketValueUsd != null && res.estimatedMarketValueUsd > 0.0) {
+                                unitPriceText = String.format(Locale.US, "%.0f", res.estimatedMarketValueUsd)
                             }
-                            ratePercentText = String.format(Locale.US, "%.1f", result.projectedAnnualRate * 100.0)
-                            rateSource = result.rateSource
+                            ratePercentText = String.format(
+                                Locale.US,
+                                "%.1f",
+                                res.defaultAnnualAppreciationRate * 100.0
+                            )
+                            rateSource = res.valuationSource
                         }
                     },
-                    enabled = symbol.isNotBlank() && !lookupState.isFetchingProjection,
+                    enabled = propertyAddress.isNotBlank() && !lookupState.isFetchingProjection,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(54.dp)
                 ) {
@@ -1836,179 +2050,438 @@ private fun AddEditAssetSheetContent(
                     } else {
                         Icon(
                             imageVector = Icons.Outlined.Search,
-                            contentDescription = "Lookup live price and projection rate",
+                            contentDescription = "Lookup public property valuation",
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
-        }
 
-        // Autocomplete suggestions dropdown
-        if (lookupState.suggestions.isNotEmpty() && assetClass.isMarketTracked) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    lookupState.suggestions.take(4).forEachIndexed { idx, suggestion ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    symbol = suggestion.symbol
-                                    name = suggestion.name
-                                    assetClass = suggestion.assetClass
-                                    onFetchProjection(suggestion.symbol, suggestion.assetClass) { result ->
-                                        symbol = result.symbol
-                                        name = result.name
-                                        if (result.currentPriceUsd > 0.0) {
-                                            unitPriceText = String.format(Locale.US, "%.2f", result.currentPriceUsd)
-                                        }
-                                        ratePercentText = String.format(
-                                            Locale.US,
-                                            "%.1f",
-                                            result.projectedAnnualRate * 100.0
-                                        )
-                                        rateSource = result.rateSource
-                                    }
-                                }
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = suggestion.symbol,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = suggestion.name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = suggestion.exchange,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (idx < lookupState.suggestions.take(4).lastIndex) {
-                            HorizontalDivider(color = LocalMeridianColors.current.cardBorder)
-                        }
-                    }
+            propertyLookupNote?.let { note ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, LocalMeridianColors.current.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
-        }
 
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("Display Name") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        // Quick position adjustment bar when editing an existing holding (+ Buy / - Sell / Set Total)
-        if (initialHolding != null) {
+            // Short Label + Property Name
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                QuantityEditMode.entries.forEach { mode ->
-                    val selected = quantityEditMode == mode
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                quantityEditMode = mode
-                                validationError = null
-                                quantityText = if (mode == QuantityEditMode.SET_TOTAL) {
-                                    Formatters.formatQuantity(initialHolding.quantity).replace(",", "")
-                                } else {
-                                    ""
-                                }
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                        }
+                OutlinedTextField(
+                    value = symbol,
+                    onValueChange = {
+                        symbol = it.uppercase(Locale.US)
+                        validationError = null
+                    },
+                    label = { Text("Tag (e.g. HOME)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier.weight(0.78f)
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Property Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.22f)
+                )
+            }
+
+            // Estimated Property Market Valuation (USD)
+            val parsedMarketVal = unitPriceText.trim().toDoubleOrNull()
+            OutlinedTextField(
+                value = unitPriceText,
+                onValueChange = {
+                    unitPriceText = it
+                    validationError = null
+                },
+                label = { Text("Estimated Market Valuation (USD)") },
+                supportingText = {
+                    val helper = if (parsedMarketVal != null && parsedMarketVal > 0.0 && targetCurrency != CurrencyCode.USD) {
+                        "≈ ${Formatters.formatCurrency(parsedMarketVal * targetFxRate, targetCurrency, hidden = false)} at live FX"
+                    } else {
+                        "Enter current estimated property market value in USD"
+                    }
+                    Text(text = helper, style = MaterialTheme.typography.labelSmall)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Ownership & Mortgage Card
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, LocalMeridianColors.current.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Ownership & Mortgage",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        listOf(false to "Fully Owned", true to "Mortgaged").forEach { (mortOption, label) ->
+                            val selected = isMortgaged == mortOption
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        isMortgaged = mortOption
+                                        validationError = null
+                                    },
+                                shape = RoundedCornerShape(10.dp),
                                 color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                    MaterialTheme.colorScheme.primaryContainer
                                 } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else LocalMeridianColors.current.cardBorder
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
                                 }
+                            }
+                        }
+                    }
+
+                    if (!isMortgaged) {
+                        Text(
+                            text = "100% of property market valuation counts toward Total Assets.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = mortgageBalanceText,
+                            onValueChange = {
+                                mortgageBalanceText = it
+                                validationError = null
+                            },
+                            label = { Text("Remaining Mortgage Balance (USD)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = mortgageMonthlyPaymentText,
+                                onValueChange = {
+                                    mortgageMonthlyPaymentText = it
+                                    validationError = null
+                                },
+                                label = { Text("Monthly P&I (USD)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1.1f)
+                            )
+                            OutlinedTextField(
+                                value = mortgageAprText,
+                                onValueChange = {
+                                    mortgageAprText = it
+                                    validationError = null
+                                },
+                                label = { Text("APR (%)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(0.9f)
+                            )
+                        }
+
+                        val loanVal = mortgageBalanceText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        val aprVal = (mortgageAprText.trim().toDoubleOrNull() ?: (propertyCountry.defaultMortgageApr * 100.0)) / 100.0
+                        val pmtVal = mortgageMonthlyPaymentText.trim().toDoubleOrNull() ?: 0.0
+                        val equityPreview = if (parsedMarketVal != null && parsedMarketVal > 0.0) {
+                            val netEq = (parsedMarketVal - loanVal).coerceAtLeast(0.0)
+                            val estPmtNote = if (pmtVal <= 0.0 && loanVal > 0.0) {
+                                val autoPmt = PortfolioCalculator.estimateStandardMonthlyPayment(loanVal, aprVal)
+                                " · Auto 30Y est. ${Formatters.formatCurrency(autoPmt, CurrencyCode.USD, hidden = false)}/mo"
+                            } else {
+                                ""
+                            }
+                            "Net Property Equity: ${Formatters.formatCurrency(netEq, CurrencyCode.USD, hidden = false)}$estPmtNote"
+                        } else {
+                            "Property equity = Market Valuation − Remaining Mortgage. Monthly payment amortizes the loan in Forecast."
+                        }
+                        Text(
+                            text = equityPreview,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        } else {
+            // Ticker / Label + Live Web Projection Query Button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = symbol,
+                    onValueChange = { input ->
+                        symbol = input.uppercase(Locale.US)
+                        validationError = null
+                        onTickerQueryChanged(input, assetClass)
+                    },
+                    label = {
+                        Text(
+                            when (assetClass) {
+                                AssetClass.STOCK_ETF -> "Ticker (e.g. VOO, AAPL)"
+                                AssetClass.CRYPTO -> "Coin (e.g. BTC-USD, ETH)"
+                                AssetClass.CASH_HYSA -> "Label (e.g. HYSA)"
+                                AssetClass.BOND_CUSTOM -> "Label (e.g. TBILL)"
+                                AssetClass.REAL_ESTATE -> "Tag (e.g. HOME)"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier.weight(1f)
+                )
+
+                if (assetClass.isMarketTracked) {
+                    Button(
+                        onClick = {
+                            onFetchProjection(symbol, assetClass) { result ->
+                                symbol = result.symbol
+                                name = result.name
+                                assetClass = result.assetClass
+                                if (result.currentPriceUsd > 0.0) {
+                                    unitPriceText = String.format(Locale.US, "%.2f", result.currentPriceUsd)
+                                }
+                                ratePercentText = String.format(Locale.US, "%.1f", result.projectedAnnualRate * 100.0)
+                                rateSource = result.rateSource
+                            }
+                        },
+                        enabled = symbol.isNotBlank() && !lookupState.isFetchingProjection,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(54.dp)
+                    ) {
+                        if (lookupState.isFetchingProjection) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = "Lookup live price and projection rate",
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                 }
             }
-        }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val qtyLabel = when {
-                isEditing && quantityEditMode == QuantityEditMode.BUY_ADD ->
-                    if (assetClass == AssetClass.CASH_HYSA) "Add Amount" else "Qty Bought"
-                isEditing && quantityEditMode == QuantityEditMode.SELL_REDUCE ->
-                    if (assetClass == AssetClass.CASH_HYSA) "Withdraw" else "Qty Sold"
-                assetClass == AssetClass.CASH_HYSA -> "Amount (USD)"
-                else -> if (isVesting) "Gross Shares" else "Quantity"
+            // Autocomplete suggestions dropdown
+            if (lookupState.suggestions.isNotEmpty() && assetClass.isMarketTracked) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        lookupState.suggestions.take(4).forEachIndexed { idx, suggestion ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        symbol = suggestion.symbol
+                                        name = suggestion.name
+                                        assetClass = suggestion.assetClass
+                                        onFetchProjection(suggestion.symbol, suggestion.assetClass) { result ->
+                                            symbol = result.symbol
+                                            name = result.name
+                                            if (result.currentPriceUsd > 0.0) {
+                                                unitPriceText = String.format(Locale.US, "%.2f", result.currentPriceUsd)
+                                            }
+                                            ratePercentText = String.format(
+                                                Locale.US,
+                                                "%.1f",
+                                                result.projectedAnnualRate * 100.0
+                                            )
+                                            rateSource = result.rateSource
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = suggestion.symbol,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = suggestion.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = suggestion.exchange,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (idx < lookupState.suggestions.take(4).lastIndex) {
+                                HorizontalDivider(color = LocalMeridianColors.current.cardBorder)
+                            }
+                        }
+                    }
+                }
             }
-            OutlinedTextField(
-                value = quantityText,
-                onValueChange = {
-                    quantityText = it
-                    validationError = null
-                },
-                label = { Text(qtyLabel) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f)
-            )
 
             OutlinedTextField(
-                value = unitPriceText,
-                onValueChange = { unitPriceText = it },
-                label = { Text("Unit Price (USD)") },
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Display Name") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             )
-        }
 
-        if (initialHolding != null && quantityEditMode != QuantityEditMode.SET_TOTAL) {
-            val opSymbol = if (quantityEditMode == QuantityEditMode.BUY_ADD) "+" else "−"
-            val previewText = if (parsedInputQty != null && parsedInputQty > 0.0 && resultingQuantity != null) {
-                "Current ${Formatters.formatQuantity(initialHolding.quantity)} $opSymbol ${Formatters.formatQuantity(parsedInputQty)} → New total: ${Formatters.formatQuantity(resultingQuantity.coerceAtLeast(0.0))}"
-            } else {
-                "Current holding: ${Formatters.formatQuantity(initialHolding.quantity)}"
+            // Quick position adjustment bar when editing an existing holding (+ Buy / - Sell / Set Total)
+            if (initialHolding != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuantityEditMode.entries.forEach { mode ->
+                        val selected = quantityEditMode == mode
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    quantityEditMode = mode
+                                    validationError = null
+                                    quantityText = if (mode == QuantityEditMode.SET_TOTAL) {
+                                        Formatters.formatQuantity(initialHolding.quantity).replace(",", "")
+                                    } else {
+                                        ""
+                                    }
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            }
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            Text(
-                text = previewText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = MaterialTheme.colorScheme.primary
-            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val qtyLabel = when {
+                    isEditing && quantityEditMode == QuantityEditMode.BUY_ADD ->
+                        if (assetClass == AssetClass.CASH_HYSA) "Add Amount" else "Qty Bought"
+                    isEditing && quantityEditMode == QuantityEditMode.SELL_REDUCE ->
+                        if (assetClass == AssetClass.CASH_HYSA) "Withdraw" else "Qty Sold"
+                    assetClass == AssetClass.CASH_HYSA -> "Amount (USD)"
+                    else -> if (isVesting) "Gross Shares" else "Quantity"
+                }
+                OutlinedTextField(
+                    value = quantityText,
+                    onValueChange = {
+                        quantityText = it
+                        validationError = null
+                    },
+                    label = { Text(qtyLabel) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+
+                OutlinedTextField(
+                    value = unitPriceText,
+                    onValueChange = { unitPriceText = it },
+                    label = { Text("Unit Price (USD)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (initialHolding != null && quantityEditMode != QuantityEditMode.SET_TOTAL) {
+                val opSymbol = if (quantityEditMode == QuantityEditMode.BUY_ADD) "+" else "−"
+                val previewText = if (parsedInputQty != null && parsedInputQty > 0.0 && resultingQuantity != null) {
+                    "Current ${Formatters.formatQuantity(initialHolding.quantity)} $opSymbol ${Formatters.formatQuantity(parsedInputQty)} → New total: ${Formatters.formatQuantity(resultingQuantity.coerceAtLeast(0.0))}"
+                } else {
+                    "Current holding: ${Formatters.formatQuantity(initialHolding.quantity)}"
+                }
+                Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
 
         // Equity Vesting Controls (only for Stocks & ETFs)
@@ -2127,7 +2600,15 @@ private fun AddEditAssetSheetContent(
                 ratePercentText = it
                 rateSource = "Custom user rate"
             },
-            label = { Text("Avg Projected Annual Rate (%)") },
+            label = {
+                Text(
+                    if (assetClass == AssetClass.REAL_ESTATE) {
+                        "Avg Annual Appreciation Rate (%)"
+                    } else {
+                        "Avg Projected Annual Rate (%)"
+                    }
+                )
+            },
             supportingText = {
                 Text(
                     text = lookupState.error ?: "Source: $rateSource",
@@ -2162,23 +2643,52 @@ private fun AddEditAssetSheetContent(
             }
             Button(
                 onClick = {
-                    val cleanSymbol = symbol.trim().uppercase(Locale.US)
-                    val inputQty = quantityText.trim().toDoubleOrNull()
-                    val finalQty = resultingQuantity
+                    val isRe = assetClass == AssetClass.REAL_ESTATE
+                    val rawCleanSymbol = symbol.trim().uppercase(Locale.US)
+                    val cleanSymbol = if (isRe && rawCleanSymbol.isBlank()) {
+                        if (propertyCountry == PropertyCountry.MX) "MX-HOME" else "RE-HOME"
+                    } else {
+                        rawCleanSymbol
+                    }
+                    val inputQty = if (isRe) 1.0 else quantityText.trim().toDoubleOrNull()
+                    val finalQty = if (isRe) 1.0 else resultingQuantity
                     val ratePct = ratePercentText.trim().toDoubleOrNull()
                     val unitPrice = unitPriceText.trim().toDoubleOrNull()
-                        ?: if (!assetClass.isMarketTracked) 1.0 else 0.0
+                        ?: if (!assetClass.isMarketTracked && !isRe) 1.0 else 0.0
                     val taxPct = taxWithholdingText.trim().toDoubleOrNull()
+                    val mortgageBal = if (isRe && isMortgaged) {
+                        mortgageBalanceText.trim().toDoubleOrNull()
+                    } else {
+                        0.0
+                    }
+                    val mortgagePmt = if (isRe && isMortgaged && mortgageMonthlyPaymentText.isNotBlank()) {
+                        mortgageMonthlyPaymentText.trim().toDoubleOrNull()
+                    } else {
+                        0.0
+                    }
+                    val mortgageAprPct = if (isRe && isMortgaged) {
+                        mortgageAprText.trim().toDoubleOrNull()
+                    } else {
+                        propertyCountry.defaultMortgageApr * 100.0
+                    }
 
                     when {
                         cleanSymbol.isBlank() -> validationError = "Enter a ticker or asset label"
-                        inputQty == null || inputQty <= 0.0 ->
+                        isRe && unitPrice <= 0.0 ->
+                            validationError = "Enter an estimated property market valuation (USD)"
+                        !isRe && (inputQty == null || inputQty <= 0.0) ->
                             validationError = "Enter a valid positive quantity"
-                        finalQty == null || finalQty <= 0.0 ->
+                        !isRe && (finalQty == null || finalQty <= 0.0) ->
                             validationError = "Resulting quantity must be greater than zero"
                         ratePct == null -> validationError = "Enter a valid annual rate percentage"
                         assetClass == AssetClass.STOCK_ETF && isVesting && (taxPct == null || taxPct < 0.0 || taxPct > 90.0) ->
                             validationError = "Enter tax withholding between 0% and 90%"
+                        isRe && isMortgaged && (mortgageBal == null || mortgageBal < 0.0) ->
+                            validationError = "Enter a valid remaining mortgage balance (USD)"
+                        isRe && isMortgaged && (mortgagePmt == null || mortgagePmt < 0.0) ->
+                            validationError = "Enter a valid monthly payment (or leave blank for 30Y estimate)"
+                        isRe && isMortgaged && (mortgageAprPct == null || mortgageAprPct < 0.0 || mortgageAprPct > 35.0) ->
+                            validationError = "Enter a mortgage interest rate between 0% and 35%"
                         else -> {
                             val normalizedSymbol = if (assetClass == AssetClass.CRYPTO && !cleanSymbol.contains("-")) {
                                 "$cleanSymbol-USD"
@@ -2186,13 +2696,18 @@ private fun AddEditAssetSheetContent(
                                 cleanSymbol
                             }
                             val equityVesting = assetClass == AssetClass.STOCK_ETF && isVesting
+                            val fallbackName = if (isRe) {
+                                propertyAddress.trim().take(36).ifBlank { "${propertyCountry.displayName} Property" }
+                            } else {
+                                normalizedSymbol
+                            }
                             onSave(
                                 AssetHolding(
                                     id = initialHolding?.id ?: 0L,
                                     symbol = normalizedSymbol,
-                                    name = name.trim().ifBlank { normalizedSymbol },
+                                    name = name.trim().ifBlank { fallbackName },
                                     assetClass = assetClass,
-                                    quantity = finalQty,
+                                    quantity = finalQty ?: 1.0,
                                     projectedAnnualRate = (ratePct / 100.0).coerceIn(-0.50, 1.0),
                                     rateSource = rateSource,
                                     manualUnitPriceUsd = unitPrice,
@@ -2201,7 +2716,17 @@ private fun AddEditAssetSheetContent(
                                     createdAtEpochMs = initialHolding?.createdAtEpochMs ?: System.currentTimeMillis(),
                                     isVesting = equityVesting,
                                     vestingEpochDay = if (equityVesting) vestingEpochDay else null,
-                                    taxWithholdingPercent = if (equityVesting) ((taxPct ?: 35.0) / 100.0) else 0.35
+                                    taxWithholdingPercent = if (equityVesting) ((taxPct ?: 35.0) / 100.0) else 0.35,
+                                    propertyCountry = propertyCountry,
+                                    propertyAddress = if (isRe) propertyAddress.trim() else "",
+                                    isMortgaged = isRe && isMortgaged,
+                                    mortgageBalanceUsd = if (isRe && isMortgaged) (mortgageBal ?: 0.0) else 0.0,
+                                    mortgageMonthlyPaymentUsd = if (isRe && isMortgaged) (mortgagePmt ?: 0.0) else 0.0,
+                                    mortgageAnnualInterestRate = if (isRe && isMortgaged) {
+                                        ((mortgageAprPct ?: (propertyCountry.defaultMortgageApr * 100.0)) / 100.0)
+                                    } else {
+                                        propertyCountry.defaultMortgageApr
+                                    }
                                 )
                             )
                         }
