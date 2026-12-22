@@ -19,8 +19,8 @@ android {
         applicationId = "com.meridian.finance"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = providers.gradleProperty("versionCode").map(String::toInt).orElse(1).get()
+        versionName = providers.gradleProperty("versionName").orElse("0.1.0").get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -28,10 +28,33 @@ android {
         }
     }
 
+    val keystoreFilePath = System.getenv("MERIDIAN_KEYSTORE_FILE")
+    val keystorePasswordValue = System.getenv("MERIDIAN_KEYSTORE_PASSWORD")
+    val keyAliasValue = System.getenv("MERIDIAN_KEY_ALIAS")
+    val keyPasswordValue = System.getenv("MERIDIAN_KEY_PASSWORD")
+    val hasReleaseSigning = !keystoreFilePath.isNullOrBlank() &&
+        !keystorePasswordValue.isNullOrBlank() &&
+        !keyAliasValue.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystoreFilePath)
+                storePassword = keystorePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
