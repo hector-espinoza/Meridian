@@ -83,6 +83,7 @@ class MainActivity : FragmentActivity() {
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val assetDetailState by viewModel.assetDetailState.collectAsStateWithLifecycle()
+            val forecastDetailState by viewModel.forecastDetailState.collectAsStateWithLifecycle()
             val lookupState by viewModel.lookupState.collectAsStateWithLifecycle()
             val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
 
@@ -160,6 +161,7 @@ class MainActivity : FragmentActivity() {
                             viewModel = viewModel,
                             uiState = uiState,
                             assetDetailState = assetDetailState,
+                            forecastDetailState = forecastDetailState,
                             lookupState = lookupState,
                             vaultState = vaultState,
                             onRequestBiometricEnrollment = {
@@ -244,6 +246,7 @@ private fun MeridianAppShell(
     viewModel: MeridianViewModel,
     uiState: com.meridian.finance.ui.MeridianUiState,
     assetDetailState: com.meridian.finance.ui.AssetDetailUiState?,
+    forecastDetailState: com.meridian.finance.ui.ForecastDetailUiState?,
     lookupState: com.meridian.finance.ui.AssetLookupUiState,
     vaultState: VaultSessionState,
     onRequestBiometricEnrollment: () -> Unit
@@ -312,11 +315,19 @@ private fun MeridianAppShell(
 
                     MeridianTab.FORECAST -> ForecastScreen(
                         uiState = uiState,
+                        forecastDetailState = forecastDetailState,
                         onSelectHorizon = viewModel::selectForecastHorizon,
                         onToggleConvertCurrency = viewModel::setConvertToTargetCurrency,
                         onMonthlyContributionChanged = viewModel::setMonthlyContribution,
                         onNavigateToProfileAdd = {
                             openProfileAddSheet = true
+                            activeTab = MeridianTab.PROFILE
+                        },
+                        onOpenAssetDetail = viewModel::openForecastAssetDetail,
+                        onCloseAssetDetail = viewModel::closeForecastAssetDetail,
+                        onSelectDetailHorizon = viewModel::selectForecastDetailHorizon,
+                        onEditHolding = { holding ->
+                            pendingEditHolding = holding
                             activeTab = MeridianTab.PROFILE
                         }
                     )
@@ -336,10 +347,6 @@ private fun MeridianAppShell(
                         onHideBalancesChanged = viewModel::setHideBalances,
                         onLiveAutoRefreshChanged = viewModel::setLiveAutoRefresh,
                         onLiveRefreshSecondsChanged = viewModel::setLiveRefreshSeconds,
-                        onIncludeVestingInDashboardChanged = viewModel::setIncludeVestingInDashboard,
-                        onIncludeVestingInForecastChanged = viewModel::setIncludeVestingInForecast,
-                        onIncludeRealEstateInDashboardChanged = viewModel::setIncludeRealEstateInDashboard,
-                        onIncludeRealEstateInForecastChanged = viewModel::setIncludeRealEstateInForecast,
                         onEquityMeanReversionChanged = viewModel::setEquityMeanReversionEnabled,
                         onRealEstateStabilizationChanged = viewModel::setRealEstateStabilizationEnabled,
                         onCryptoHalvingConfigChanged = viewModel::setCryptoHalvingConfig,

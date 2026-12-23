@@ -110,6 +110,14 @@ data class AssetDetailUiState(
     val hideBalances: Boolean
 )
 
+data class ForecastDetailUiState(
+    val forecast: PortfolioCalculator.SingleAssetForecast,
+    val selectedHorizon: ForecastHorizon,
+    val fxRateFromUsd: Double,
+    val activeCurrency: CurrencyCode,
+    val hideBalances: Boolean
+)
+
 data class AssetLookupUiState(
     val isSearching: Boolean = false,
     val isFetchingProjection: Boolean = false,
@@ -147,6 +155,9 @@ class MeridianViewModel(
 
     private val detailHoldingId = MutableStateFlow<Long?>(null)
     private val detailTimeRange = MutableStateFlow(TimeRange.M1)
+
+    private val forecastDetailHoldingId = MutableStateFlow<Long?>(null)
+    private val forecastDetailHorizon = MutableStateFlow(ForecastHorizon.Y5)
 
     private val isRefreshingLive = MutableStateFlow(false)
     private val isSyncingEod = MutableStateFlow(false)
@@ -202,23 +213,13 @@ class MeridianViewModel(
         val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
         val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
         val now = Instant.now()
-        val excludedVestingCount = if (prefs.includeVestingInDashboard) {
-            0
-        } else {
-            holdings.count { it.isUnvestedEquity }
-        }
-        val excludedRealEstateDashboardCount = if (prefs.includeRealEstateInDashboard) {
-            0
-        } else {
-            holdings.count { it.isRealEstate }
-        }
+        val excludedDashboardCount = holdings.count { !it.includeInDashboard }
 
         val valuations = PortfolioCalculator.buildValuations(
             holdings = holdings,
             liveQuotes = live.quotes,
             fxRateFromUsd = activeFxRate,
-            includeVesting = prefs.includeVestingInDashboard,
-            includeRealEstate = prefs.includeRealEstateInDashboard
+            filterForDashboard = true
         )
         val series = PortfolioCalculator.buildHistoricalSeries(
             holdings = holdings,
@@ -228,14 +229,12 @@ class MeridianViewModel(
             range = sel.range,
             fxRateFromUsd = activeFxRate,
             now = now,
-            includeVesting = prefs.includeVestingInDashboard,
-            includeRealEstate = prefs.includeRealEstateInDashboard
+            filterForDashboard = true
         )
         val stats = PortfolioCalculator.buildPortfolioStats(
             valuations = valuations,
             chartSeries = series,
-            excludedVestingCount = excludedVestingCount,
-            excludedRealEstateCount = excludedRealEstateDashboardCount
+            excludedDashboardCount = excludedDashboardCount
         )
         val forecast = PortfolioCalculator.buildForecast(
             holdings = holdings,
@@ -244,8 +243,6 @@ class MeridianViewModel(
             horizon = sel.horizon,
             monthlyContributionDisplay = sel.monthlyContribution,
             now = now,
-            includeVestingInForecast = prefs.includeVestingInForecast,
-            includeRealEstateInForecast = prefs.includeRealEstateInForecast,
             equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
             realEstateStabilizationEnabled = prefs.realEstateStabilizationEnabled,
             cryptoHalvingConfig = prefs.cryptoHalvingConfig
@@ -293,7 +290,7 @@ class MeridianViewModel(
             holdings = holdings,
             liveQuotes = live.quotes,
             fxRateFromUsd = activeFxRate,
-            includeVesting = true
+            filterForDashboard = false
         )
         val valuation = allValuations.firstOrNull { it.holding.id == holdingId } ?: return@combine null
         val series = PortfolioCalculator.buildSingleAssetHistoricalSeries(
@@ -316,6 +313,40 @@ class MeridianViewModel(
             chartSeries = series,
             periodChangeDisplay = delta,
             periodChangePercent = deltaPct,
+            fxRateFromUsd = activeFxRate,
+            activeCurrency = prefs.activeCurrency,
+            hideBalances = prefs.hideBalances
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = null
+    )
+
+    val forecastDetailState: StateFlow<ForecastDetailUiState?> = combine(
+        combine(forecastDetailHoldingId, forecastDetailHorizon) { id, horizon -> Pair(id, horizon) },
+        preferencesRepository.preferences,
+        repository.holdings,
+        liveMarketFlow
+    ) { selection, prefs, holdings, live ->
+        val (holdingId, horizon) = selection
+        if (holdingId == null) return@combine null
+        val holding = holdings.firstOrNull { it.id == holdingId } ?: return@combine null
+        val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
+        val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
+        val singleForecast = PortfolioCalculator.buildSingleAssetForecast(
+            holding = holding,
+            liveQuotes = live.quotes,
+            fxRateFromUsd = activeFxRate,
+            horizon = horizon,
+            now = Instant.now(),
+            equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
+            realEstateStabilizationEnabled = prefs.realEstateStabilizationEnabled,
+            cryptoHalvingConfig = prefs.cryptoHalvingConfig
+        )
+        ForecastDetailUiState(
+            forecast = singleForecast,
+            selectedHorizon = horizon,
             fxRateFromUsd = activeFxRate,
             activeCurrency = prefs.activeCurrency,
             hideBalances = prefs.hideBalances
@@ -511,20 +542,17 @@ class MeridianViewModel(
         }
     }
 
-    fun setIncludeVestingInDashboard(include: Boolean) {
-        viewModelScope.launch { preferencesRepository.setIncludeVestingInDashboard(include) }
+    fun openForecastAssetDetail(holdingId: Long) {
+        forecastDetailHorizon.value = forecastHorizon.value
+        forecastDetailHoldingId.value = holdingId
     }
 
-    fun setIncludeVestingInForecast(include: Boolean) {
-        viewModelScope.launch { preferencesRepository.setIncludeVestingInForecast(include) }
+    fun closeForecastAssetDetail() {
+        forecastDetailHoldingId.value = null
     }
 
-    fun setIncludeRealEstateInDashboard(include: Boolean) {
-        viewModelScope.launch { preferencesRepository.setIncludeRealEstateInDashboard(include) }
-    }
-
-    fun setIncludeRealEstateInForecast(include: Boolean) {
-        viewModelScope.launch { preferencesRepository.setIncludeRealEstateInForecast(include) }
+    fun selectForecastDetailHorizon(horizon: ForecastHorizon) {
+        forecastDetailHorizon.value = horizon
     }
 
     fun setEquityMeanReversionEnabled(enabled: Boolean) {

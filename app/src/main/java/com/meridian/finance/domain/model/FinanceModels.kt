@@ -35,6 +35,12 @@ enum class AssetClass(
         shortLabel = "Real Estate",
         isMarketTracked = false,
         defaultAnnualRate = 0.045
+    ),
+    RETIREMENT_401K(
+        displayName = "401(k) Retirement",
+        shortLabel = "401(k)",
+        isMarketTracked = false,
+        defaultAnnualRate = 0.085
     )
 }
 
@@ -167,10 +173,6 @@ data class UserPreferences(
     val sampleBannerDismissed: Boolean = false,
     val lastEodSyncEpochMs: Long = 0L,
     val lastEodSyncMarketDate: String = "",
-    val includeVestingInDashboard: Boolean = false,
-    val includeVestingInForecast: Boolean = true,
-    val includeRealEstateInDashboard: Boolean = true,
-    val includeRealEstateInForecast: Boolean = true,
     val equityMeanReversionEnabled: Boolean = true,
     val realEstateStabilizationEnabled: Boolean = true,
     val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
@@ -227,13 +229,21 @@ data class AssetHolding(
     val isMortgaged: Boolean = false,
     val mortgageBalanceUsd: Double = 0.0,
     val mortgageMonthlyPaymentUsd: Double = 0.0,
-    val mortgageAnnualInterestRate: Double = 0.065
+    val mortgageAnnualInterestRate: Double = 0.065,
+    val includeInDashboard: Boolean = true,
+    val includeInForecast: Boolean = true,
+    val monthlyContributionUsd: Double = 0.0,
+    val employerMatchMonthlyUsd: Double = 0.0,
+    val isRoth401k: Boolean = false
 ) {
     val isUnvestedEquity: Boolean
         get() = assetClass == AssetClass.STOCK_ETF && isVesting
 
     val isRealEstate: Boolean
         get() = assetClass == AssetClass.REAL_ESTATE
+
+    val isRetirement401k: Boolean
+        get() = assetClass == AssetClass.RETIREMENT_401K
 
     val effectiveQuantity: Double
         get() = if (isUnvestedEquity) {
@@ -256,6 +266,21 @@ data class AssetHolding(
     val currentEquityUsd: Double
         get() = if (isRealEstate) {
             (propertyMarketValueUsd - effectiveMortgageBalanceUsd).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+
+    val retirementBalanceUsd: Double
+        get() = if (isRetirement401k) {
+            val unitPrice = manualUnitPriceUsd.takeIf { it > 0.0 } ?: lastClosePriceUsd.coerceAtLeast(0.0)
+            unitPrice * quantity.coerceAtLeast(1.0)
+        } else {
+            0.0
+        }
+
+    val totalMonthly401kContributionUsd: Double
+        get() = if (isRetirement401k) {
+            monthlyContributionUsd.coerceAtLeast(0.0) + employerMatchMonthlyUsd.coerceAtLeast(0.0)
         } else {
             0.0
         }
@@ -309,8 +334,7 @@ data class PortfolioStats(
     val laggard: AssetValuation?,
     val allocations: List<ClassAllocation>,
     val holdingCount: Int,
-    val excludedVestingCount: Int = 0,
-    val excludedRealEstateCount: Int = 0
+    val excludedDashboardCount: Int = 0
 )
 
 data class AssetLookupResult(
@@ -362,5 +386,5 @@ data class ForecastSummary(
     val monthlyContributionDisplay: Double,
     val series: List<ChartPoint>,
     val assetRows: List<AssetForecastRow>,
-    val excludedRealEstateCount: Int = 0
+    val excludedForecastCount: Int = 0
 )

@@ -3,6 +3,7 @@ package com.meridian.finance.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -123,10 +126,6 @@ fun ProfileScreen(
     onHideBalancesChanged: (Boolean) -> Unit,
     onLiveAutoRefreshChanged: (Boolean) -> Unit,
     onLiveRefreshSecondsChanged: (Int) -> Unit,
-    onIncludeVestingInDashboardChanged: (Boolean) -> Unit,
-    onIncludeVestingInForecastChanged: (Boolean) -> Unit,
-    onIncludeRealEstateInDashboardChanged: (Boolean) -> Unit,
-    onIncludeRealEstateInForecastChanged: (Boolean) -> Unit,
     onEquityMeanReversionChanged: (Boolean) -> Unit,
     onRealEstateStabilizationChanged: (Boolean) -> Unit,
     onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit,
@@ -161,6 +160,7 @@ fun ProfileScreen(
 
     var showAssetSheet by remember { mutableStateOf(false) }
     var editingHolding by remember { mutableStateOf<AssetHolding?>(null) }
+    var expandedVestingGroups by remember { mutableStateOf(setOf<String>()) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
 
@@ -258,7 +258,7 @@ fun ProfileScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Holdings, real estate, vesting, crypto cycles & vault",
+                    text = "Holdings, 401(k), real estate, vesting, crypto cycles & vault",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -280,7 +280,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Tap any holding to edit, buy more, or update property",
+                            text = "Tap any holding to edit, buy more, or configure visibility",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -308,7 +308,7 @@ fun ProfileScreen(
 
                 if (uiState.holdings.isEmpty()) {
                     Text(
-                        text = "No assets configured yet. Tap Add to look up a stock, ETF, crypto ticker, real estate property, or cash/bonds.",
+                        text = "No assets configured yet. Tap Add to look up a stock, ETF, crypto ticker, 401(k), real estate property, or cash/bonds.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -318,6 +318,14 @@ fun ProfileScreen(
                     }
                     groupedHoldings.forEachIndexed { idx, group ->
                         if (group.isVestingGroup) {
+                            val isExpanded = group.symbol in expandedVestingGroups
+                            val toggleExpand = {
+                                expandedVestingGroups = if (isExpanded) {
+                                    expandedVestingGroups - group.symbol
+                                } else {
+                                    expandedVestingGroups + group.symbol
+                                }
+                            }
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 val primary = group.primaryHolding
                                 if (primary != null) {
@@ -327,6 +335,8 @@ fun ProfileScreen(
                                         activeCurrency = uiState.activeCurrency,
                                         hideBalances = prefs.hideBalances,
                                         extraBadge = "+${group.vestingTranches.size} vesting",
+                                        isGroupExpanded = isExpanded,
+                                        onToggleExpand = toggleExpand,
                                         onEdit = {
                                             editingHolding = primary
                                             onResetLookup()
@@ -340,7 +350,9 @@ fun ProfileScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 10.dp, bottom = 6.dp, start = 2.dp, end = 2.dp),
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(onClick = toggleExpand)
+                                            .padding(top = 10.dp, bottom = 8.dp, start = 2.dp, end = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Box(
@@ -366,18 +378,29 @@ fun ProfileScreen(
                                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                     color = MaterialTheme.colorScheme.primary
                                                 )
-                                                Text(
-                                                    text = "${group.vestingTranches.size} vesting",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(6.dp))
                                                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
                                                         .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                )
+                                                ) {
+                                                    Text(
+                                                        text = "${group.vestingTranches.size} vesting",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Icon(
+                                                        imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                                        contentDescription = if (isExpanded) "Collapse" else "Expand",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
                                             }
                                             Text(
-                                                text = "${Formatters.formatQuantity(group.totalNetVestingShares)} net shares across ${group.vestingTranches.size} grants · ordered by vesting date",
+                                                text = "${Formatters.formatQuantity(group.totalNetVestingShares)} net shares across ${group.vestingTranches.size} grants · tap to ${if (isExpanded) "collapse" else "expand"}",
                                                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -387,90 +410,100 @@ fun ProfileScreen(
                                     }
                                 }
 
-                                // Nested vesting tranches ordered ascending by vesting date
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 14.dp, bottom = 8.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    group.vestingTranches.forEachIndexed { tIdx, tranche ->
-                                        val vestDateStr = tranche.vestingEpochDay?.let {
-                                            LocalDate.ofEpochDay(it).format(profileVestDateFmt)
-                                        } ?: "No date"
-                                        val taxPct = (tranche.taxWithholdingPercent * 100.0).toInt()
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable {
-                                                    editingHolding = tranche
-                                                    onResetLookup()
-                                                    showAssetSheet = true
+                                // Collapsible nested vesting tranches ordered ascending by vesting date
+                                AnimatedVisibility(visible = isExpanded) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 14.dp, bottom = 8.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        group.vestingTranches.forEachIndexed { tIdx, tranche ->
+                                            val vestDateStr = tranche.vestingEpochDay?.let {
+                                                LocalDate.ofEpochDay(it).format(profileVestDateFmt)
+                                            } ?: "No date"
+                                            val taxPct = (tranche.taxWithholdingPercent * 100.0).toInt()
+                                            val visTag = visibilityNoteFor(tranche)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        editingHolding = tranche
+                                                        onResetLookup()
+                                                        showAssetSheet = true
+                                                    }
+                                                    .padding(vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = vestDateStr,
+                                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = "Vesting",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
+                                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                        if (visTag != null) {
+                                                            Text(
+                                                                text = visTag,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "${Formatters.formatQuantity(tranche.quantity)} gross → ${Formatters.formatQuantity(tranche.effectiveQuantity)} net ($taxPct% tax)",
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
-                                                .padding(vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                IconButton(
+                                                    onClick = {
+                                                        editingHolding = tranche
+                                                        onResetLookup()
+                                                        showAssetSheet = true
+                                                    },
+                                                    modifier = Modifier.size(34.dp)
                                                 ) {
-                                                    Text(
-                                                        text = vestDateStr,
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                    Text(
-                                                        text = "Vesting",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f))
-                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Edit,
+                                                        contentDescription = "Edit ${tranche.symbol} vesting tranche",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(17.dp)
                                                     )
                                                 }
-                                                Text(
-                                                    text = "${Formatters.formatQuantity(tranche.quantity)} gross → ${Formatters.formatQuantity(tranche.effectiveQuantity)} net ($taxPct% tax)",
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                                IconButton(
+                                                    onClick = { onDeleteHolding(tranche.id) },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.DeleteOutline,
+                                                        contentDescription = "Delete ${tranche.symbol} vesting tranche",
+                                                        tint = extended.negative.copy(alpha = 0.85f),
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
                                             }
-                                            IconButton(
-                                                onClick = {
-                                                    editingHolding = tranche
-                                                    onResetLookup()
-                                                    showAssetSheet = true
-                                                },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Edit,
-                                                    contentDescription = "Edit ${tranche.symbol} vesting tranche",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(17.dp)
-                                                )
+                                            if (tIdx < group.vestingTranches.lastIndex) {
+                                                HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.45f))
                                             }
-                                            IconButton(
-                                                onClick = { onDeleteHolding(tranche.id) },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.DeleteOutline,
-                                                    contentDescription = "Delete ${tranche.symbol} vesting tranche",
-                                                    tint = extended.negative.copy(alpha = 0.85f),
-                                                    modifier = Modifier.size(17.dp)
-                                                )
-                                            }
-                                        }
-                                        if (tIdx < group.vestingTranches.lastIndex) {
-                                            HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.45f))
                                         }
                                     }
                                 }
@@ -499,20 +532,12 @@ fun ProfileScreen(
             }
         }
 
-        // Equity Vesting, Real Estate & Forecast Projection Rules Card
+        // Forecast Projection Models Card
         item {
             ProjectionRulesCard(
-                includeVestingInDashboard = prefs.includeVestingInDashboard,
-                includeVestingInForecast = prefs.includeVestingInForecast,
-                includeRealEstateInDashboard = prefs.includeRealEstateInDashboard,
-                includeRealEstateInForecast = prefs.includeRealEstateInForecast,
                 equityMeanReversionEnabled = prefs.equityMeanReversionEnabled,
                 realEstateStabilizationEnabled = prefs.realEstateStabilizationEnabled,
                 cryptoHalvingConfig = prefs.cryptoHalvingConfig,
-                onIncludeVestingInDashboardChanged = onIncludeVestingInDashboardChanged,
-                onIncludeVestingInForecastChanged = onIncludeVestingInForecastChanged,
-                onIncludeRealEstateInDashboardChanged = onIncludeRealEstateInDashboardChanged,
-                onIncludeRealEstateInForecastChanged = onIncludeRealEstateInForecastChanged,
                 onEquityMeanReversionChanged = onEquityMeanReversionChanged,
                 onRealEstateStabilizationChanged = onRealEstateStabilizationChanged,
                 onCryptoHalvingConfigChanged = onCryptoHalvingConfigChanged
@@ -1380,6 +1405,13 @@ fun ProfileScreen(
     }
 }
 
+private fun visibilityNoteFor(holding: AssetHolding): String? = when {
+    !holding.includeInDashboard && !holding.includeInForecast -> "Hidden"
+    !holding.includeInDashboard -> "Forecast only"
+    !holding.includeInForecast -> "Dashboard only"
+    else -> null
+}
+
 @Composable
 private fun ProfileHoldingRowItem(
     holding: AssetHolding,
@@ -1387,10 +1419,14 @@ private fun ProfileHoldingRowItem(
     activeCurrency: CurrencyCode,
     hideBalances: Boolean,
     extraBadge: String?,
+    isGroupExpanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val extended = LocalMeridianColors.current
+    val visNote = visibilityNoteFor(holding)
+    val visSuffix = visNote?.let { " · $it" } ?: ""
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1422,7 +1458,29 @@ private fun ProfileHoldingRowItem(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (extraBadge != null) {
+                if (extraBadge != null && onToggleExpand != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                            .clickable(onClick = onToggleExpand)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = extraBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = if (isGroupExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = if (isGroupExpanded) "Collapse vesting tranches" else "Expand vesting tranches",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                } else if (extraBadge != null) {
                     Text(
                         text = extraBadge,
                         style = MaterialTheme.typography.labelSmall,
@@ -1453,6 +1511,17 @@ private fun ProfileHoldingRowItem(
                             .background(reColor.copy(alpha = 0.16f))
                             .padding(horizontal = 6.dp, vertical = 1.dp)
                     )
+                } else if (holding.isRetirement401k) {
+                    val kColor = extended.colorForClass(AssetClass.RETIREMENT_401K)
+                    Text(
+                        text = if (holding.isRoth401k) "Roth 401(k)" else "401(k)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(kColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
                 }
             }
             if (holding.isUnvestedEquity) {
@@ -1468,7 +1537,7 @@ private fun ProfileHoldingRowItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Vests $vestDateStr · Auto-merges into vested ${holding.symbol}",
+                    text = "Vests $vestDateStr$visSuffix",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     maxLines = 1,
@@ -1491,7 +1560,30 @@ private fun ProfileHoldingRowItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = holding.propertyAddress.ifBlank { holding.rateSource },
+                    text = "${holding.propertyAddress.ifBlank { holding.rateSource }}$visSuffix",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else if (holding.isRetirement401k) {
+                val balStr = Formatters.formatWholeCurrency(holding.retirementBalanceUsd * fxRateFromUsd, activeCurrency, hideBalances)
+                val contribMonthly = holding.totalMonthly401kContributionUsd * fxRateFromUsd
+                val primarySub = if (contribMonthly > 0.0) {
+                    "Balance $balStr · +${Formatters.formatWholeCurrency(contribMonthly, activeCurrency, hideBalances)}/mo"
+                } else {
+                    "Balance $balStr · ${holding.name}"
+                }
+                Text(
+                    text = primarySub,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val taxLabel = if (holding.isRoth401k) "Roth (After-Tax)" else "Traditional (Pre-Tax)"
+                Text(
+                    text = "$taxLabel · ${holding.rateSource}$visSuffix",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     maxLines = 1,
@@ -1506,7 +1598,7 @@ private fun ProfileHoldingRowItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = holding.rateSource,
+                    text = "${holding.rateSource}$visSuffix",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     maxLines = 1,
@@ -1536,17 +1628,9 @@ private fun ProfileHoldingRowItem(
 
 @Composable
 private fun ProjectionRulesCard(
-    includeVestingInDashboard: Boolean,
-    includeVestingInForecast: Boolean,
-    includeRealEstateInDashboard: Boolean,
-    includeRealEstateInForecast: Boolean,
     equityMeanReversionEnabled: Boolean,
     realEstateStabilizationEnabled: Boolean,
     cryptoHalvingConfig: CryptoHalvingConfig,
-    onIncludeVestingInDashboardChanged: (Boolean) -> Unit,
-    onIncludeVestingInForecastChanged: (Boolean) -> Unit,
-    onIncludeRealEstateInDashboardChanged: (Boolean) -> Unit,
-    onIncludeRealEstateInForecastChanged: (Boolean) -> Unit,
     onEquityMeanReversionChanged: (Boolean) -> Unit,
     onRealEstateStabilizationChanged: (Boolean) -> Unit,
     onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit
@@ -1575,133 +1659,17 @@ private fun ProjectionRulesCard(
 
     SleekCard {
         Text(
-            text = "Projection & Valuation Rules",
+            text = "Projection & Valuation Models",
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = "Control unvested equity, real estate visibility, appreciation ceilings, and crypto halving cycles",
+            text = "Configure equity realism, real estate ceilings, and crypto halving cycles. Dashboard & Forecast inclusion is configured per asset.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(14.dp))
-
-        // Include Vesting Equity in Dashboard
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Include Vesting Equity in Dashboard",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Count net after-tax unvested equity in Total Assets",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = includeVestingInDashboard,
-                onCheckedChange = onIncludeVestingInDashboardChanged
-            )
-        }
-
-        HorizontalDivider(
-            color = extended.cardBorder.copy(alpha = 0.6f),
-            modifier = Modifier.padding(vertical = 10.dp)
-        )
-
-        // Include Vesting Equity in Forecast
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Include Vesting Equity in Forecast",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Grants step into Forecast on their vesting date (net of tax)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = includeVestingInForecast,
-                onCheckedChange = onIncludeVestingInForecastChanged
-            )
-        }
-
-        HorizontalDivider(
-            color = extended.cardBorder.copy(alpha = 0.6f),
-            modifier = Modifier.padding(vertical = 10.dp)
-        )
-
-        // Include Real Estate in Dashboard
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Include Real Estate in Dashboard",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Count net property equity in Dashboard Total Assets & charts",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = includeRealEstateInDashboard,
-                onCheckedChange = onIncludeRealEstateInDashboardChanged
-            )
-        }
-
-        HorizontalDivider(
-            color = extended.cardBorder.copy(alpha = 0.6f),
-            modifier = Modifier.padding(vertical = 10.dp)
-        )
-
-        // Include Real Estate in Forecast
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Include Real Estate in Forecast",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Projects property equity with US/MX appreciation & mortgage paydown",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = includeRealEstateInForecast,
-                onCheckedChange = onIncludeRealEstateInForecastChanged
-            )
-        }
-
-        HorizontalDivider(
-            color = extended.cardBorder.copy(alpha = 0.6f),
-            modifier = Modifier.padding(vertical = 10.dp)
-        )
 
         // Equity Mean-Reversion Realism toggle
         Row(
@@ -2004,7 +1972,7 @@ private fun AddEditAssetSheetContent(
     var quantityText by remember(initialHolding) {
         mutableStateOf(
             when {
-                initialHolding?.isRealEstate == true -> "1"
+                initialHolding?.isRealEstate == true || initialHolding?.isRetirement401k == true -> "1"
                 initialHolding != null -> Formatters.formatQuantity(initialHolding.quantity).replace(",", "")
                 else -> ""
             }
@@ -2015,11 +1983,13 @@ private fun AddEditAssetSheetContent(
             when {
                 initialHolding?.isRealEstate == true ->
                     String.format(Locale.US, "%.0f", initialHolding.propertyMarketValueUsd)
+                initialHolding?.isRetirement401k == true ->
+                    String.format(Locale.US, "%.0f", initialHolding.retirementBalanceUsd)
                 initialHolding != null && initialHolding.lastClosePriceUsd > 0.0 ->
                     String.format(Locale.US, "%.2f", initialHolding.lastClosePriceUsd)
                 initialHolding != null && initialHolding.manualUnitPriceUsd > 0.0 ->
                     String.format(Locale.US, "%.2f", initialHolding.manualUnitPriceUsd)
-                !assetClass.isMarketTracked && assetClass != AssetClass.REAL_ESTATE -> "1.00"
+                !assetClass.isMarketTracked && assetClass != AssetClass.REAL_ESTATE && assetClass != AssetClass.RETIREMENT_401K -> "1.00"
                 else -> ""
             }
         )
@@ -2097,13 +2067,47 @@ private fun AddEditAssetSheetContent(
         )
     }
 
+    // 401(k) fields
+    var isRoth401k by remember(initialHolding) {
+        mutableStateOf(initialHolding?.isRoth401k ?: false)
+    }
+    var monthly401kContribText by remember(initialHolding) {
+        mutableStateOf(
+            if (initialHolding?.isRetirement401k == true && initialHolding.monthlyContributionUsd > 0.0) {
+                String.format(Locale.US, "%.0f", initialHolding.monthlyContributionUsd)
+            } else {
+                ""
+            }
+        )
+    }
+    var employerMatchText by remember(initialHolding) {
+        mutableStateOf(
+            if (initialHolding?.isRetirement401k == true && initialHolding.employerMatchMonthlyUsd > 0.0) {
+                String.format(Locale.US, "%.0f", initialHolding.employerMatchMonthlyUsd)
+            } else {
+                ""
+            }
+        )
+    }
+
+    // Per-asset Dashboard & Forecast inclusion settings
+    var includeInDashboard by remember(initialHolding) {
+        mutableStateOf(initialHolding?.includeInDashboard ?: true)
+    }
+    var includeInForecast by remember(initialHolding) {
+        mutableStateOf(initialHolding?.includeInForecast ?: true)
+    }
+    var userEditedVisibility by remember(initialHolding) {
+        mutableStateOf(initialHolding != null)
+    }
+
     var showDatePicker by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     // Live computed resulting quantity when editing via + Buy / - Sell / Set Total
     val parsedInputQty = quantityText.trim().toDoubleOrNull()
     val resultingQuantity: Double? = when {
-        assetClass == AssetClass.REAL_ESTATE -> 1.0
+        assetClass == AssetClass.REAL_ESTATE || assetClass == AssetClass.RETIREMENT_401K -> 1.0
         parsedInputQty == null -> null
         initialHolding == null || quantityEditMode == QuantityEditMode.SET_TOTAL -> parsedInputQty
         quantityEditMode == QuantityEditMode.BUY_ADD -> initialHolding.quantity + parsedInputQty
@@ -2142,6 +2146,10 @@ private fun AddEditAssetSheetContent(
                             validationError = null
                             if (ac != AssetClass.STOCK_ETF) {
                                 isVesting = false
+                                if (!userEditedVisibility) {
+                                    includeInDashboard = true
+                                    includeInForecast = true
+                                }
                             }
                             if (ac == AssetClass.REAL_ESTATE) {
                                 quantityText = "1"
@@ -2152,6 +2160,14 @@ private fun AddEditAssetSheetContent(
                                         propertyCountry.defaultAppreciationRate * 100.0
                                     )
                                     rateSource = propertyCountry.appreciationSource
+                                    if (unitPriceText == "1.00") unitPriceText = ""
+                                }
+                            } else if (ac == AssetClass.RETIREMENT_401K) {
+                                quantityText = "1"
+                                if (initialHolding == null) {
+                                    if (symbol.isBlank()) symbol = "401K"
+                                    ratePercentText = String.format(Locale.US, "%.1f", ac.defaultAnnualRate * 100.0)
+                                    rateSource = "Default 401(k) benchmark"
                                     if (unitPriceText == "1.00") unitPriceText = ""
                                 }
                             } else if (initialHolding == null) {
@@ -2510,6 +2526,163 @@ private fun AddEditAssetSheetContent(
                     }
                 }
             }
+        } else if (assetClass == AssetClass.RETIREMENT_401K) {
+            // 401(k) Tax Treatment Selector (Traditional Pre-Tax vs Roth After-Tax)
+            Text(
+                text = "Account Type",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(false to "Traditional (Pre-Tax)", true to "Roth (After-Tax)").forEach { (rothOption, label) ->
+                    val selected = isRoth401k == rothOption
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                isRoth401k = rothOption
+                                validationError = null
+                            },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else LocalMeridianColors.current.cardBorder
+                        )
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Short Tag + Plan / Provider Name
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = symbol,
+                    onValueChange = {
+                        symbol = it.uppercase(Locale.US)
+                        validationError = null
+                    },
+                    label = { Text("Tag (e.g. 401K)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier.weight(0.78f)
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Plan / Provider Name") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1.22f)
+                )
+            }
+
+            // Current 401(k) Balance (USD)
+            val parsed401kBalance = unitPriceText.trim().toDoubleOrNull()
+            OutlinedTextField(
+                value = unitPriceText,
+                onValueChange = {
+                    unitPriceText = it
+                    validationError = null
+                },
+                label = { Text("Current 401(k) Balance (USD)") },
+                supportingText = {
+                    val helper = if (parsed401kBalance != null && parsed401kBalance > 0.0 && targetCurrency != CurrencyCode.USD) {
+                        "≈ ${Formatters.formatCurrency(parsed401kBalance * targetFxRate, targetCurrency, hidden = false)} at live FX"
+                    } else {
+                        "Enter current total vested 401(k) balance in USD"
+                    }
+                    Text(text = helper, style = MaterialTheme.typography.labelSmall)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Recurring Monthly Contributions & Employer Match Card
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, LocalMeridianColors.current.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Recurring Monthly Contributions",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = monthly401kContribText,
+                            onValueChange = {
+                                monthly401kContribText = it
+                                validationError = null
+                            },
+                            label = { Text("Your Contrib. / mo") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = employerMatchText,
+                            onValueChange = {
+                                employerMatchText = it
+                                validationError = null
+                            },
+                            label = { Text("Employer Match / mo") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    val empMo = monthly401kContribText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val matchMo = employerMatchText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                    val totalMo = empMo + matchMo
+                    val contribPreview = if (totalMo > 0.0) {
+                        "Adding ${Formatters.formatWholeCurrency(totalMo, CurrencyCode.USD, hidden = false)}/mo (${Formatters.formatWholeCurrency(totalMo * 12.0, CurrencyCode.USD, hidden = false)}/yr: ${Formatters.formatWholeCurrency(empMo * 12.0, CurrencyCode.USD, hidden = false)} you + ${Formatters.formatWholeCurrency(matchMo * 12.0, CurrencyCode.USD, hidden = false)} match) in Forecast"
+                    } else {
+                        "Optional: add your monthly payroll contribution and employer match for Forecast compounding"
+                    }
+                    Text(
+                        text = contribPreview,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (totalMo > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         } else {
             // Ticker / Label + Live Web Projection Query Button
             Row(
@@ -2532,6 +2705,7 @@ private fun AddEditAssetSheetContent(
                                 AssetClass.CASH_HYSA -> "Label (e.g. HYSA)"
                                 AssetClass.BOND_CUSTOM -> "Label (e.g. TBILL)"
                                 AssetClass.REAL_ESTATE -> "Tag (e.g. HOME)"
+                                AssetClass.RETIREMENT_401K -> "Tag (e.g. 401K)"
                             }
                         )
                     },
@@ -2773,6 +2947,10 @@ private fun AddEditAssetSheetContent(
                                     .clickable {
                                         isVesting = vestOption
                                         validationError = null
+                                        if (!userEditedVisibility) {
+                                            includeInDashboard = !vestOption
+                                            includeInForecast = true
+                                        }
                                     },
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (selected) {
@@ -2861,10 +3039,10 @@ private fun AddEditAssetSheetContent(
             },
             label = {
                 Text(
-                    if (assetClass == AssetClass.REAL_ESTATE) {
-                        "Avg Annual Appreciation Rate (%)"
-                    } else {
-                        "Avg Projected Annual Rate (%)"
+                    when (assetClass) {
+                        AssetClass.REAL_ESTATE -> "Avg Annual Appreciation Rate (%)"
+                        AssetClass.RETIREMENT_401K -> "Expected Annual Return (%)"
+                        else -> "Avg Projected Annual Rate (%)"
                     }
                 )
             },
@@ -2878,6 +3056,76 @@ private fun AddEditAssetSheetContent(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth()
         )
+
+        // Per-asset Dashboard & Forecast Visibility Controls
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, LocalMeridianColors.current.cardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Visibility & Calculations",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Include in Dashboard",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Count in Total Assets, charts & breakdown",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = includeInDashboard,
+                        onCheckedChange = {
+                            includeInDashboard = it
+                            userEditedVisibility = true
+                        }
+                    )
+                }
+                HorizontalDivider(color = LocalMeridianColors.current.cardBorder.copy(alpha = 0.55f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Include in Forecast",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Count in future projection curves & totals",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = includeInForecast,
+                        onCheckedChange = {
+                            includeInForecast = it
+                            userEditedVisibility = true
+                        }
+                    )
+                }
+            }
+        }
 
         validationError?.let { err ->
             Text(
@@ -2903,17 +3151,21 @@ private fun AddEditAssetSheetContent(
             Button(
                 onClick = {
                     val isRe = assetClass == AssetClass.REAL_ESTATE
+                    val is401k = assetClass == AssetClass.RETIREMENT_401K
+                    val isBalanceAsset = isRe || is401k
                     val rawCleanSymbol = symbol.trim().uppercase(Locale.US)
-                    val cleanSymbol = if (isRe && rawCleanSymbol.isBlank()) {
-                        if (propertyCountry == PropertyCountry.MX) "MX-HOME" else "RE-HOME"
-                    } else {
-                        rawCleanSymbol
+                    val cleanSymbol = when {
+                        isRe && rawCleanSymbol.isBlank() ->
+                            if (propertyCountry == PropertyCountry.MX) "MX-HOME" else "RE-HOME"
+                        is401k && rawCleanSymbol.isBlank() ->
+                            if (isRoth401k) "ROTH-401K" else "401K"
+                        else -> rawCleanSymbol
                     }
-                    val inputQty = if (isRe) 1.0 else quantityText.trim().toDoubleOrNull()
-                    val finalQty = if (isRe) 1.0 else resultingQuantity
+                    val inputQty = if (isBalanceAsset) 1.0 else quantityText.trim().toDoubleOrNull()
+                    val finalQty = if (isBalanceAsset) 1.0 else resultingQuantity
                     val ratePct = ratePercentText.trim().toDoubleOrNull()
                     val unitPrice = unitPriceText.trim().toDoubleOrNull()
-                        ?: if (!assetClass.isMarketTracked && !isRe) 1.0 else 0.0
+                        ?: if (!assetClass.isMarketTracked && !isBalanceAsset) 1.0 else 0.0
                     val taxPct = taxWithholdingText.trim().toDoubleOrNull()
                     val mortgageBal = if (isRe && isMortgaged) {
                         mortgageBalanceText.trim().toDoubleOrNull()
@@ -2930,14 +3182,30 @@ private fun AddEditAssetSheetContent(
                     } else {
                         propertyCountry.defaultMortgageApr * 100.0
                     }
+                    val emp401kMo = if (is401k && monthly401kContribText.isNotBlank()) {
+                        monthly401kContribText.trim().toDoubleOrNull()
+                    } else {
+                        0.0
+                    }
+                    val match401kMo = if (is401k && employerMatchText.isNotBlank()) {
+                        employerMatchText.trim().toDoubleOrNull()
+                    } else {
+                        0.0
+                    }
 
                     when {
                         cleanSymbol.isBlank() -> validationError = "Enter a ticker or asset label"
                         isRe && unitPrice <= 0.0 ->
                             validationError = "Enter an estimated property market valuation (USD)"
-                        !isRe && (inputQty == null || inputQty <= 0.0) ->
+                        is401k && (unitPrice < 0.0 || (unitPrice == 0.0 && (emp401kMo ?: 0.0) <= 0.0 && (match401kMo ?: 0.0) <= 0.0)) ->
+                            validationError = "Enter a current 401(k) balance or monthly contribution (USD)"
+                        is401k && (emp401kMo == null || emp401kMo < 0.0) ->
+                            validationError = "Enter a valid monthly employee contribution (USD)"
+                        is401k && (match401kMo == null || match401kMo < 0.0) ->
+                            validationError = "Enter a valid monthly employer match (USD)"
+                        !isBalanceAsset && (inputQty == null || inputQty <= 0.0) ->
                             validationError = "Enter a valid positive quantity"
-                        !isRe && (finalQty == null || finalQty <= 0.0) ->
+                        !isBalanceAsset && (finalQty == null || finalQty <= 0.0) ->
                             validationError = "Resulting quantity must be greater than zero"
                         ratePct == null -> validationError = "Enter a valid annual rate percentage"
                         assetClass == AssetClass.STOCK_ETF && isVesting && (taxPct == null || taxPct < 0.0 || taxPct > 90.0) ->
@@ -2955,10 +3223,10 @@ private fun AddEditAssetSheetContent(
                                 cleanSymbol
                             }
                             val equityVesting = assetClass == AssetClass.STOCK_ETF && isVesting
-                            val fallbackName = if (isRe) {
-                                propertyAddress.trim().take(36).ifBlank { "${propertyCountry.displayName} Property" }
-                            } else {
-                                normalizedSymbol
+                            val fallbackName = when {
+                                isRe -> propertyAddress.trim().take(36).ifBlank { "${propertyCountry.displayName} Property" }
+                                is401k -> if (isRoth401k) "Roth 401(k) Plan" else "Traditional 401(k) Plan"
+                                else -> normalizedSymbol
                             }
                             onSave(
                                 AssetHolding(
@@ -2985,7 +3253,12 @@ private fun AddEditAssetSheetContent(
                                         ((mortgageAprPct ?: (propertyCountry.defaultMortgageApr * 100.0)) / 100.0)
                                     } else {
                                         propertyCountry.defaultMortgageApr
-                                    }
+                                    },
+                                    includeInDashboard = includeInDashboard,
+                                    includeInForecast = includeInForecast,
+                                    monthlyContributionUsd = if (is401k) (emp401kMo ?: 0.0) else 0.0,
+                                    employerMatchMonthlyUsd = if (is401k) (match401kMo ?: 0.0) else 0.0,
+                                    isRoth401k = is401k && isRoth401k
                                 )
                             )
                         }
