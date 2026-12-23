@@ -1,23 +1,32 @@
 package com.meridian.finance.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.meridian.finance.ui.theme.LocalMeridianColors
 
 /**
  * Dialog for creating a new 6-digit Vault PIN (with confirmation) when enabling SQLCipher encryption.
@@ -31,9 +40,9 @@ fun CreateVaultPinDialog(
     var confirmPin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    MeridianAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Enable Vault Encryption") },
+        title = "Enable Vault Encryption",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -42,29 +51,25 @@ fun CreateVaultPinDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                OutlinedTextField(
+                MeridianTextField(
                     value = pin,
                     onValueChange = { raw ->
-                        val filtered = raw.filter { it.isDigit() }.take(6)
-                        pin = filtered
+                        pin = raw.filter { it.isDigit() }.take(6)
                         error = null
                     },
-                    label = { Text("6-digit PIN") },
-                    singleLine = true,
+                    label = "6-digit PIN",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
+                MeridianTextField(
                     value = confirmPin,
                     onValueChange = { raw ->
-                        val filtered = raw.filter { it.isDigit() }.take(6)
-                        confirmPin = filtered
+                        confirmPin = raw.filter { it.isDigit() }.take(6)
                         error = null
                     },
-                    label = { Text("Confirm 6-digit PIN") },
-                    singleLine = true,
+                    label = "Confirm 6-digit PIN",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth()
@@ -80,20 +85,24 @@ fun CreateVaultPinDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            MeridianPrimaryButton(
                 onClick = {
                     when {
                         pin.length != 6 -> error = "PIN must be exactly 6 digits"
                         pin != confirmPin -> error = "PINs do not match"
                         else -> onConfirmPin(pin.toCharArray())
                     }
-                }
+                },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text("Encrypt Vault")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            MeridianOutlinedButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text("Cancel")
             }
         }
@@ -115,9 +124,9 @@ fun AuthZPinVerifyDialog(
 ) {
     var pin by remember { mutableStateOf("") }
 
-    AlertDialog(
+    MeridianAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = title,
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -125,11 +134,10 @@ fun AuthZPinVerifyDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = pin,
                     onValueChange = { raw -> pin = raw.filter { it.isDigit() }.take(6) },
-                    label = { Text("Current 6-digit PIN") },
-                    singleLine = true,
+                    label = "Current 6-digit PIN",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth()
@@ -144,15 +152,19 @@ fun AuthZPinVerifyDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            MeridianPrimaryButton(
                 enabled = pin.length == 6,
-                onClick = { onVerifyPin(pin.toCharArray()) }
+                onClick = { onVerifyPin(pin.toCharArray()) },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(confirmLabel)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            MeridianOutlinedButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text("Cancel")
             }
         }
@@ -173,9 +185,9 @@ fun ChangeVaultPinDialog(
     var confirmPin by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    MeridianAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Change Vault PIN") },
+        title = "Change Vault PIN",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -183,29 +195,26 @@ fun ChangeVaultPinDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = currentPin,
                     onValueChange = { currentPin = it.filter { c -> c.isDigit() }.take(6); localError = null },
-                    label = { Text("Current PIN") },
-                    singleLine = true,
+                    label = "Current PIN",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = newPin,
                     onValueChange = { newPin = it.filter { c -> c.isDigit() }.take(6); localError = null },
-                    label = { Text("New 6-digit PIN") },
-                    singleLine = true,
+                    label = "New 6-digit PIN",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = confirmPin,
                     onValueChange = { confirmPin = it.filter { c -> c.isDigit() }.take(6); localError = null },
-                    label = { Text("Confirm New PIN") },
-                    singleLine = true,
+                    label = "Confirm New PIN",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     modifier = Modifier.fillMaxWidth()
@@ -221,7 +230,7 @@ fun ChangeVaultPinDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            MeridianPrimaryButton(
                 onClick = {
                     when {
                         currentPin.length != 6 -> localError = "Enter your current 6-digit PIN"
@@ -229,13 +238,17 @@ fun ChangeVaultPinDialog(
                         newPin != confirmPin -> localError = "New PINs do not match"
                         else -> onSubmitChange(currentPin.toCharArray(), newPin.toCharArray())
                     }
-                }
+                },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text("Update PIN")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            MeridianOutlinedButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text("Cancel")
             }
         }
@@ -254,30 +267,28 @@ fun ExportBackupPassphraseDialog(
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    MeridianAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Export Encrypted Backup") },
+        title = "Export Encrypted Backup",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Creates an AES-256-GCM encrypted .meridian file (PBKDF2 210k rounds) with your holdings, vesting grants, and projection rules so you can migrate phones or reinstall cleanly.",
+                    text = "Creates an AES-256-GCM encrypted .meridian file (PBKDF2 210k rounds) with your holdings, vesting grants, 401(k), real estate, and projection rules so you can migrate phones or reinstall cleanly.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it; error = null },
-                    label = { Text("Backup Passphrase (8+ chars)") },
-                    singleLine = true,
+                    label = "Backup Passphrase (8+ chars)",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = confirm,
                     onValueChange = { confirm = it; error = null },
-                    label = { Text("Confirm Passphrase") },
-                    singleLine = true,
+                    label = "Confirm Passphrase",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth()
@@ -292,20 +303,24 @@ fun ExportBackupPassphraseDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            MeridianPrimaryButton(
                 onClick = {
                     when {
                         passphrase.length < 8 -> error = "Passphrase must be at least 8 characters"
                         passphrase != confirm -> error = "Passphrases do not match"
                         else -> onConfirmPassphrase(passphrase.toCharArray())
                     }
-                }
+                },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text("Choose File & Export")
+                Text("Export")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            MeridianOutlinedButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text("Cancel")
             }
         }
@@ -321,12 +336,13 @@ fun ImportBackupPassphraseDialog(
     onDismiss: () -> Unit,
     onConfirmImport: (passphrase: CharArray, replaceExisting: Boolean) -> Unit
 ) {
+    val extended = LocalMeridianColors.current
     var passphrase by remember { mutableStateOf("") }
     var replaceExisting by remember { mutableStateOf(true) }
 
-    AlertDialog(
+    MeridianAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Restore Encrypted Backup") },
+        title = "Restore Encrypted Backup",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -334,26 +350,58 @@ fun ImportBackupPassphraseDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
-                    label = { Text("Backup Passphrase") },
-                    singleLine = true,
+                    label = "Backup Passphrase",
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth()
                 )
-                TextButton(
-                    onClick = { replaceExisting = !replaceExisting }
+                Text(
+                    text = "Restore Mode",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = if (replaceExisting) {
-                            "Mode: Replace current holdings (tap to switch to Merge)"
-                        } else {
-                            "Mode: Merge with current holdings (tap to switch to Replace)"
-                        },
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    listOf(true to "Replace All", false to "Merge").forEach { (isReplace, label) ->
+                        val selected = replaceExisting == isReplace
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { replaceExisting = isReplace },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                extended.subtleSurface
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else extended.cardBorder
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
                 errorMessage?.let {
                     Text(
@@ -365,15 +413,19 @@ fun ImportBackupPassphraseDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            MeridianPrimaryButton(
                 enabled = passphrase.isNotEmpty(),
-                onClick = { onConfirmImport(passphrase.toCharArray(), replaceExisting) }
+                onClick = { onConfirmImport(passphrase.toCharArray(), replaceExisting) },
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                Text(if (replaceExisting) "Decrypt & Replace" else "Decrypt & Merge")
+                Text(if (replaceExisting) "Replace" else "Merge")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            MeridianOutlinedButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
                 Text("Cancel")
             }
         }

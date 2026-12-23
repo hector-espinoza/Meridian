@@ -316,9 +316,14 @@ private fun MeridianAppShell(
                     MeridianTab.FORECAST -> ForecastScreen(
                         uiState = uiState,
                         forecastDetailState = forecastDetailState,
+                        isVaultEncrypted = vaultState.config.encryptionEnabled,
+                        onLockVaultNow = viewModel::lockVaultNow,
+                        onToggleHideBalances = {
+                            viewModel.setHideBalances(!uiState.preferences.hideBalances)
+                        },
+                        onRefreshLive = viewModel::refreshLiveQuotes,
                         onSelectHorizon = viewModel::selectForecastHorizon,
                         onToggleConvertCurrency = viewModel::setConvertToTargetCurrency,
-                        onMonthlyContributionChanged = viewModel::setMonthlyContribution,
                         onNavigateToProfileAdd = {
                             openProfileAddSheet = true
                             activeTab = MeridianTab.PROFILE

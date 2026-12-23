@@ -24,13 +24,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -58,6 +62,9 @@ import com.meridian.finance.ui.MeridianUiState
 import com.meridian.finance.ui.components.AnimatedHeroBalance
 import com.meridian.finance.ui.components.CurrencyConversionBar
 import com.meridian.finance.ui.components.MeridianLineChart
+import com.meridian.finance.ui.components.MeridianOutlinedButton
+import com.meridian.finance.ui.components.MeridianScreenHeader
+import com.meridian.finance.ui.components.MeridianTonalButton
 import com.meridian.finance.ui.components.MetricTile
 import com.meridian.finance.ui.components.PillSelectorRow
 import com.meridian.finance.ui.components.SleekCard
@@ -68,7 +75,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private val forecastVestDateFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
@@ -77,9 +83,12 @@ private val forecastVestDateFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Loc
 fun ForecastScreen(
     uiState: MeridianUiState,
     forecastDetailState: ForecastDetailUiState?,
+    isVaultEncrypted: Boolean,
+    onLockVaultNow: () -> Unit,
+    onToggleHideBalances: () -> Unit,
+    onRefreshLive: () -> Unit,
     onSelectHorizon: (ForecastHorizon) -> Unit,
     onToggleConvertCurrency: (Boolean) -> Unit,
-    onMonthlyContributionChanged: (Double) -> Unit,
     onNavigateToProfileAdd: () -> Unit,
     onOpenAssetDetail: (Long) -> Unit,
     onCloseAssetDetail: () -> Unit,
@@ -93,7 +102,7 @@ fun ForecastScreen(
     val hidden = prefs.hideBalances
     val forecast = uiState.forecastSummary
 
-    var scrubbedPoint by remember(uiState.forecastHorizon, uiState.monthlyContributionDisplay) {
+    var scrubbedPoint by remember(uiState.forecastHorizon) {
         mutableStateOf<ChartPoint?>(null)
     }
 
@@ -121,33 +130,63 @@ fun ForecastScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Header mirroring Dashboard
+        // Header mirroring DashboardScreen (exact same height & right-side actions)
         item {
-            Column {
-                Text(
-                    text = "Forecast",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                val eqLabel = if (prefs.equityMeanReversionEnabled) "Equity tapered" else "Equity pure compound"
-                val crLabel = if (prefs.cryptoHalvingConfig.enabled) {
-                    val cyc = String.format(Locale.US, "%.0fY", prefs.cryptoHalvingConfig.cycleLengthYears)
-                    "Crypto $cyc halving"
-                } else {
-                    "Crypto CAGR"
-                }
-                val hasIncludedRealEstate = uiState.holdings.any { it.isRealEstate && it.includeInForecast }
-                val reLabel = if (hasIncludedRealEstate) {
-                    if (prefs.realEstateStabilizationEnabled) " · RE stabilized" else " · RE uncapped"
-                } else {
-                    ""
-                }
-                Text(
-                    text = "$eqLabel · $crLabel$reLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            val eqLabel = if (prefs.equityMeanReversionEnabled) "Equity tapered" else "Equity pure compound"
+            val crLabel = if (prefs.cryptoHalvingConfig.enabled) {
+                val cyc = String.format(Locale.US, "%.0fY", prefs.cryptoHalvingConfig.cycleLengthYears)
+                "Crypto $cyc halving"
+            } else {
+                "Crypto CAGR"
             }
+            val hasIncludedRealEstate = uiState.holdings.any { it.isRealEstate && it.includeInForecast }
+            val reLabel = if (hasIncludedRealEstate) {
+                if (prefs.realEstateStabilizationEnabled) " · RE stabilized" else " · RE uncapped"
+            } else {
+                ""
+            }
+            MeridianScreenHeader(
+                title = "Forecast",
+                subtitle = "$eqLabel · $crLabel$reLabel",
+                actions = {
+                    if (isVaultEncrypted) {
+                        IconButton(onClick = onLockVaultNow) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = "Lock encrypted vault",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    IconButton(onClick = onToggleHideBalances) {
+                        Icon(
+                            imageVector = if (hidden) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = "Toggle balance visibility",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (uiState.isRefreshingLive) {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = onRefreshLive) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Refresh live quotes",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            )
         }
 
         // Live USD -> Target Currency conversion switch & live FX rate
@@ -162,18 +201,22 @@ fun ForecastScreen(
             )
         }
 
-        // Hero Projected Value + Confidence Band Chart Card
+        // Hero Projected Value + Confidence Band Chart Card (identical sizing & rhythm to DashboardScreen)
         item {
             SleekCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = scrubbedPoint?.label ?: "Projected Total · ${forecast.horizon.label}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${String.format(Locale.US, "%.2f", forecast.growthMultiple)}x",
@@ -207,16 +250,20 @@ fun ForecastScreen(
                         } (${Formatters.formatPercent(displayedGainPct)})",
                         style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
-                        color = accentColor
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (scrubbedPoint != null) "vs today" else "projected growth",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
+
                 Text(
                     text = if (forecast.series.size >= 2) {
                         "Year: $displayedYear · Range: ${
@@ -228,7 +275,9 @@ fun ForecastScreen(
                         "Year: $displayedYear"
                     },
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -239,7 +288,7 @@ fun ForecastScreen(
                     height = 208.dp,
                     showConfidenceBand = true,
                     showLivePulse = false,
-                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.realEstateStabilizationEnabled}_${prefs.cryptoHalvingConfig}_${forecast.assetRows.size}",
+                    animationKey = "${forecast.horizon.name}_${prefs.equityMeanReversionEnabled}_${prefs.realEstateStabilizationEnabled}_${prefs.cryptoHalvingConfig}_${forecast.assetRows.size}",
                     onScrubPointChanged = { scrubbedPoint = it }
                 )
 
@@ -250,54 +299,6 @@ fun ForecastScreen(
                     selected = uiState.forecastHorizon,
                     labelOf = { it.label },
                     onSelected = onSelectHorizon
-                )
-            }
-        }
-
-        // Interactive Monthly Contribution Simulator
-        item {
-            SleekCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Monthly Contribution",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Allocated proportionally across holdings",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Text(
-                        text = "${
-                            Formatters.formatCurrency(
-                                uiState.monthlyContributionDisplay,
-                                currency,
-                                hidden = hidden
-                            )
-                        }/mo",
-                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Slider(
-                    value = uiState.monthlyContributionDisplay.toFloat().coerceIn(0f, 5000f),
-                    onValueChange = { raw ->
-                        val snapped = ((raw / 100f).roundToInt() * 100).toDouble()
-                        onMonthlyContributionChanged(snapped)
-                    },
-                    valueRange = 0f..5000f,
-                    steps = 49
                 )
             }
         }
@@ -394,9 +395,8 @@ fun ForecastScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = onNavigateToProfileAdd,
-                            shape = RoundedCornerShape(12.dp)
+                        MeridianOutlinedButton(
+                            onClick = onNavigateToProfileAdd
                         ) {
                             Text("Manage Holdings")
                         }
@@ -599,9 +599,8 @@ private fun ForecastAssetDetailSheetContent(
                 }
             }
 
-            OutlinedButton(
+            MeridianTonalButton(
                 onClick = onEdit,
-                shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(
@@ -623,6 +622,8 @@ private fun ForecastAssetDetailSheetContent(
             ) {
                 val heroLabel = scrubbedPoint?.label ?: when {
                     holding.isRealEstate -> "Projected Property Equity · ${sf.horizon.label}"
+                    holding.isRetirement401k && holding.effective401kPenaltyPercent > 0.0 ->
+                        "Projected Net 401(k) · ${sf.horizon.label}"
                     holding.isRetirement401k -> "Projected 401(k) · ${sf.horizon.label}"
                     holding.isUnvestedEquity -> "Projected Net Vesting · ${sf.horizon.label}"
                     else -> "Projected Value · ${sf.horizon.label}"
@@ -748,6 +749,22 @@ private fun ForecastAssetDetailSheetContent(
                     subtextColor = if (rp.totalEmployerMatch > 0.0) extended.positive else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            if (holding.effective401kPenaltyPercent > 0.0) {
+                val penPct = (holding.effective401kPenaltyPercent * 100.0).toInt()
+                SleekCard {
+                    Text(
+                        text = "EARLY WITHDRAWAL PENALTY ($penPct%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extended.negative
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Projected gross ${Formatters.formatWholeCurrency(rp.grossProjectedBalance, currency, hidden)} − ${Formatters.formatWholeCurrency(rp.penaltyAmount, currency, hidden)} penalty = ${Formatters.formatWholeCurrency(rp.projectedBalance, currency, hidden)} net in ${sf.targetYear}.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         } else if (holding.isRealEstate && sf.realEstateProjection != null) {
             val re = sf.realEstateProjection

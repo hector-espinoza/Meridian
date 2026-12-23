@@ -2,8 +2,10 @@ package com.meridian.finance.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -18,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.meridian.finance.domain.model.AccentPalette
 import com.meridian.finance.domain.model.AssetClass
@@ -120,6 +123,14 @@ private val MeridianTypography = Typography(
     )
 )
 
+private val MeridianShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
+
 @Composable
 fun MeridianTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
@@ -175,6 +186,7 @@ fun MeridianTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = MeridianTypography,
+            shapes = MeridianShapes,
             content = content
         )
     }

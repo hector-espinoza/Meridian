@@ -34,8 +34,6 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -45,10 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -89,6 +84,12 @@ import com.meridian.finance.ui.components.ChangeVaultPinDialog
 import com.meridian.finance.ui.components.CreateVaultPinDialog
 import com.meridian.finance.ui.components.ExportBackupPassphraseDialog
 import com.meridian.finance.ui.components.ImportBackupPassphraseDialog
+import com.meridian.finance.ui.components.MeridianAlertDialog
+import com.meridian.finance.ui.components.MeridianOutlinedButton
+import com.meridian.finance.ui.components.MeridianPrimaryButton
+import com.meridian.finance.ui.components.MeridianScreenHeader
+import com.meridian.finance.ui.components.MeridianSwitch
+import com.meridian.finance.ui.components.MeridianTextField
 import com.meridian.finance.ui.components.SleekCard
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
@@ -251,18 +252,10 @@ fun ProfileScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Profile & Settings",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Holdings, 401(k), real estate, vesting, crypto cycles & vault",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            MeridianScreenHeader(
+                title = "Profile & Settings",
+                subtitle = "Holdings, 401(k), real estate, vesting, crypto cycles & vault"
+            )
         }
 
         // Holdings Management Card
@@ -285,13 +278,12 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Button(
+                    MeridianPrimaryButton(
                         onClick = {
                             editingHolding = null
                             onResetLookup()
                             showAssetSheet = true
                         },
-                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Icon(
@@ -708,7 +700,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    MeridianSwitch(
                         checked = prefs.convertToTargetCurrency,
                         onCheckedChange = onConvertCurrencyChanged
                     )
@@ -776,7 +768,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    MeridianSwitch(
                         checked = prefs.hideBalances,
                         onCheckedChange = onHideBalancesChanged
                     )
@@ -804,7 +796,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    MeridianSwitch(
                         checked = prefs.liveAutoRefreshEnabled,
                         onCheckedChange = onLiveAutoRefreshChanged
                     )
@@ -902,7 +894,7 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    MeridianSwitch(
                         checked = vaultCfg.encryptionEnabled,
                         enabled = !vaultState.isBusy,
                         onCheckedChange = { wantEncrypted ->
@@ -953,7 +945,7 @@ fun ProfileScreen(
                                 }
                             )
                         }
-                        Switch(
+                        MeridianSwitch(
                             checked = vaultCfg.biometricEnabled,
                             enabled = vaultState.biometricAvailable && !vaultState.isBusy,
                             onCheckedChange = { enableBio ->
@@ -989,7 +981,7 @@ fun ProfileScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Switch(
+                        MeridianSwitch(
                             checked = vaultCfg.screenPrivacyEnabled,
                             onCheckedChange = onScreenPrivacyChanged
                         )
@@ -1041,19 +1033,17 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        MeridianOutlinedButton(
                             onClick = {
                                 changePinError = null
                                 showChangePinDialog = true
                             },
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Change PIN")
                         }
-                        Button(
+                        MeridianPrimaryButton(
                             onClick = onLockVaultNow,
-                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text("Lock Now")
@@ -1105,10 +1095,9 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
+                    MeridianPrimaryButton(
                         onClick = onSyncEodNow,
                         enabled = !uiState.isSyncingEod,
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         if (uiState.isSyncingEod) {
@@ -1121,9 +1110,8 @@ fun ProfileScreen(
                         }
                         Text("Sync EOD")
                     }
-                    OutlinedButton(
+                    MeridianOutlinedButton(
                         onClick = onLoadSample,
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Load Sample")
@@ -1136,16 +1124,14 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    MeridianOutlinedButton(
                         onClick = { showExportBackupDialog = true },
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Export Backup")
                     }
-                    OutlinedButton(
+                    MeridianOutlinedButton(
                         onClick = { importBackupLauncher.launch(arrayOf("*/*")) },
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Import Backup")
@@ -1158,14 +1144,13 @@ fun ProfileScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    MeridianOutlinedButton(
                         onClick = onClearEodCache,
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Clear Cache")
                     }
-                    OutlinedButton(
+                    MeridianOutlinedButton(
                         onClick = {
                             if (vaultCfg.encryptionEnabled) {
                                 authZError = null
@@ -1174,10 +1159,10 @@ fun ProfileScreen(
                                 showClearConfirm = true
                             }
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        isDestructive = true,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Reset All", color = extended.negative)
+                        Text("Reset All")
                     }
                 }
             }
@@ -1228,9 +1213,9 @@ fun ProfileScreen(
     }
 
     if (showCurrencyDialog) {
-        AlertDialog(
+        MeridianAlertDialog(
             onDismissRequest = { showCurrencyDialog = false },
-            title = { Text("Target Conversion Currency") },
+            title = "Target Conversion Currency",
             text = {
                 Column(
                     modifier = Modifier
@@ -1243,9 +1228,9 @@ fun ProfileScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                                     else Color.Transparent
                                 )
                                 .clickable {
@@ -1274,7 +1259,10 @@ fun ProfileScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showCurrencyDialog = false }) {
+                MeridianOutlinedButton(
+                    onClick = { showCurrencyDialog = false },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                ) {
                     Text("Close")
                 }
             }
@@ -1282,24 +1270,33 @@ fun ProfileScreen(
     }
 
     if (showClearConfirm) {
-        AlertDialog(
+        MeridianAlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Reset all holdings?") },
+            title = "Reset all holdings?",
             text = {
-                Text("This removes all saved assets and local closed-market history from your device.")
+                Text(
+                    text = "This removes all saved assets and local closed-market history from your device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             },
             confirmButton = {
-                TextButton(
+                MeridianOutlinedButton(
                     onClick = {
                         onClearAllHoldings()
                         showClearConfirm = false
-                    }
+                    },
+                    isDestructive = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Text("Reset", color = extended.negative)
+                    Text("Reset")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) {
+                MeridianOutlinedButton(
+                    onClick = { showClearConfirm = false },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
                     Text("Cancel")
                 }
             }
@@ -1569,10 +1566,15 @@ private fun ProfileHoldingRowItem(
             } else if (holding.isRetirement401k) {
                 val balStr = Formatters.formatWholeCurrency(holding.retirementBalanceUsd * fxRateFromUsd, activeCurrency, hideBalances)
                 val contribMonthly = holding.totalMonthly401kContributionUsd * fxRateFromUsd
-                val primarySub = if (contribMonthly > 0.0) {
-                    "Balance $balStr · +${Formatters.formatWholeCurrency(contribMonthly, activeCurrency, hideBalances)}/mo"
+                val penTag = if (holding.effective401kPenaltyPercent > 0.0) {
+                    " (-${(holding.effective401kPenaltyPercent * 100.0).toInt()}% pen.)"
                 } else {
-                    "Balance $balStr · ${holding.name}"
+                    ""
+                }
+                val primarySub = if (contribMonthly > 0.0) {
+                    "Net $balStr$penTag · +${Formatters.formatWholeCurrency(contribMonthly, activeCurrency, hideBalances)}/mo"
+                } else {
+                    "${if (holding.effective401kPenaltyPercent > 0.0) "Net" else "Balance"} $balStr$penTag · ${holding.name}"
                 }
                 Text(
                     text = primarySub,
@@ -1693,7 +1695,7 @@ private fun ProjectionRulesCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Switch(
+            MeridianSwitch(
                 checked = equityMeanReversionEnabled,
                 onCheckedChange = onEquityMeanReversionChanged
             )
@@ -1726,7 +1728,7 @@ private fun ProjectionRulesCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Switch(
+            MeridianSwitch(
                 checked = realEstateStabilizationEnabled,
                 onCheckedChange = onRealEstateStabilizationChanged
             )
@@ -1763,7 +1765,7 @@ private fun ProjectionRulesCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Switch(
+            MeridianSwitch(
                 checked = cryptoHalvingConfig.enabled,
                 onCheckedChange = { enabled ->
                     onCryptoHalvingConfigChanged(cryptoHalvingConfig.copy(enabled = enabled))
@@ -1779,25 +1781,23 @@ private fun ProjectionRulesCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = startYearText,
                     onValueChange = {
                         startYearText = it.filter(Char::isDigit).take(4)
                         cycleError = null
                     },
-                    label = { Text("Cycle Start Year") },
-                    singleLine = true,
+                    label = "Cycle Start Year",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f)
                 )
 
                 val monthLabel = Month.of(startMonth.coerceIn(1, 12))
                     .getDisplayName(TextStyle.SHORT, Locale.US)
-                OutlinedButton(
+                MeridianOutlinedButton(
                     onClick = {
                         startMonth = if (startMonth >= 12) 1 else startMonth + 1
                     },
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(0.85f)
                         .height(54.dp)
@@ -1812,25 +1812,23 @@ private fun ProjectionRulesCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = multiplierText,
                     onValueChange = {
                         multiplierText = it
                         cycleError = null
                     },
-                    label = { Text("Rally Peak (x)") },
-                    singleLine = true,
+                    label = "Rally Peak (x)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = peakYearsText,
                     onValueChange = {
                         peakYearsText = it
                         cycleError = null
                     },
-                    label = { Text("Peak Hold (yrs)") },
-                    singleLine = true,
+                    label = "Peak Hold (yrs)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
@@ -1842,25 +1840,23 @@ private fun ProjectionRulesCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = drawdownPctText,
                     onValueChange = {
                         drawdownPctText = it
                         cycleError = null
                     },
-                    label = { Text("Drawdown (%)") },
-                    singleLine = true,
+                    label = "Drawdown (%)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = floorYearsText,
                     onValueChange = {
                         floorYearsText = it
                         cycleError = null
                     },
-                    label = { Text("Floor Hold (yrs)") },
-                    singleLine = true,
+                    label = "Floor Hold (yrs)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
@@ -1881,7 +1877,7 @@ private fun ProjectionRulesCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
+                MeridianOutlinedButton(
                     onClick = {
                         val defaults = CryptoHalvingConfig(enabled = true)
                         startYearText = defaults.startYear.toString()
@@ -1893,12 +1889,11 @@ private fun ProjectionRulesCard(
                         cycleError = null
                         onCryptoHalvingConfigChanged(defaults)
                     },
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Reset 4Y Default")
                 }
-                Button(
+                MeridianPrimaryButton(
                     onClick = {
                         val sy = startYearText.toIntOrNull()
                         val mult = multiplierText.trim().toDoubleOrNull()
@@ -1933,7 +1928,6 @@ private fun ProjectionRulesCard(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Apply Cycle")
@@ -1984,7 +1978,7 @@ private fun AddEditAssetSheetContent(
                 initialHolding?.isRealEstate == true ->
                     String.format(Locale.US, "%.0f", initialHolding.propertyMarketValueUsd)
                 initialHolding?.isRetirement401k == true ->
-                    String.format(Locale.US, "%.0f", initialHolding.retirementBalanceUsd)
+                    String.format(Locale.US, "%.0f", initialHolding.gross401kBalanceUsd)
                 initialHolding != null && initialHolding.lastClosePriceUsd > 0.0 ->
                     String.format(Locale.US, "%.2f", initialHolding.lastClosePriceUsd)
                 initialHolding != null && initialHolding.manualUnitPriceUsd > 0.0 ->
@@ -2087,6 +2081,18 @@ private fun AddEditAssetSheetContent(
             } else {
                 ""
             }
+        )
+    }
+    var apply401kPenalty by remember(initialHolding) {
+        mutableStateOf(initialHolding?.apply401kEarlyWithdrawalPenalty ?: false)
+    }
+    var earlyPenaltyPctText by remember(initialHolding) {
+        mutableStateOf(
+            String.format(
+                Locale.US,
+                "%.0f",
+                (initialHolding?.earlyWithdrawalPenaltyPercent ?: 0.10) * 100.0
+            )
         )
     }
 
@@ -2276,26 +2282,21 @@ private fun AddEditAssetSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = propertyAddress,
                     onValueChange = {
                         propertyAddress = it
                         validationError = null
                     },
-                    label = {
-                        Text(
-                            if (propertyCountry == PropertyCountry.US) {
-                                "Address or ZIP (e.g. Austin, TX 78701)"
-                            } else {
-                                "Address in Mexico (e.g. Polanco, CDMX)"
-                            }
-                        )
+                    label = if (propertyCountry == PropertyCountry.US) {
+                        "Address or ZIP (e.g. Austin, TX 78701)"
+                    } else {
+                        "Address in Mexico (e.g. Polanco, CDMX)"
                     },
-                    singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
 
-                Button(
+                MeridianPrimaryButton(
                     onClick = {
                         onLookupRealEstate(propertyAddress, propertyCountry) { res ->
                             propertyLookupNote = res.note
@@ -2313,7 +2314,6 @@ private fun AddEditAssetSheetContent(
                         }
                     },
                     enabled = propertyAddress.isNotBlank() && !lookupState.isFetchingProjection,
-                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(54.dp)
                 ) {
                     if (lookupState.isFetchingProjection) {
@@ -2353,35 +2353,33 @@ private fun AddEditAssetSheetContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = symbol,
                     onValueChange = {
                         symbol = it.uppercase(Locale.US)
                         validationError = null
                     },
-                    label = { Text("Tag (e.g. HOME)") },
-                    singleLine = true,
+                    label = "Tag (e.g. HOME)",
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier.weight(0.78f)
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Property Name") },
-                    singleLine = true,
+                    label = "Property Name",
                     modifier = Modifier.weight(1.22f)
                 )
             }
 
             // Estimated Property Market Valuation (USD)
             val parsedMarketVal = unitPriceText.trim().toDoubleOrNull()
-            OutlinedTextField(
+            MeridianTextField(
                 value = unitPriceText,
                 onValueChange = {
                     unitPriceText = it
                     validationError = null
                 },
-                label = { Text("Estimated Market Valuation (USD)") },
+                label = "Estimated Market Valuation (USD)",
                 supportingText = {
                     val helper = if (parsedMarketVal != null && parsedMarketVal > 0.0 && targetCurrency != CurrencyCode.USD) {
                         "≈ ${Formatters.formatCurrency(parsedMarketVal * targetFxRate, targetCurrency, hidden = false)} at live FX"
@@ -2390,7 +2388,6 @@ private fun AddEditAssetSheetContent(
                     }
                     Text(text = helper, style = MaterialTheme.typography.labelSmall)
                 },
-                singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -2463,14 +2460,13 @@ private fun AddEditAssetSheetContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        OutlinedTextField(
+                        MeridianTextField(
                             value = mortgageBalanceText,
                             onValueChange = {
                                 mortgageBalanceText = it
                                 validationError = null
                             },
-                            label = { Text("Remaining Mortgage Balance (USD)") },
-                            singleLine = true,
+                            label = "Remaining Mortgage Balance (USD)",
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -2479,25 +2475,23 @@ private fun AddEditAssetSheetContent(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            OutlinedTextField(
+                            MeridianTextField(
                                 value = mortgageMonthlyPaymentText,
                                 onValueChange = {
                                     mortgageMonthlyPaymentText = it
                                     validationError = null
                                 },
-                                label = { Text("Monthly P&I (USD)") },
-                                singleLine = true,
+                                label = "Monthly P&I (USD)",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.weight(1.1f)
                             )
-                            OutlinedTextField(
+                            MeridianTextField(
                                 value = mortgageAprText,
                                 onValueChange = {
                                     mortgageAprText = it
                                     validationError = null
                                 },
-                                label = { Text("APR (%)") },
-                                singleLine = true,
+                                label = "APR (%)",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.weight(0.9f)
                             )
@@ -2583,44 +2577,41 @@ private fun AddEditAssetSheetContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = symbol,
                     onValueChange = {
                         symbol = it.uppercase(Locale.US)
                         validationError = null
                     },
-                    label = { Text("Tag (e.g. 401K)") },
-                    singleLine = true,
+                    label = "Tag (e.g. 401K)",
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier.weight(0.78f)
                 )
-                OutlinedTextField(
+                MeridianTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Plan / Provider Name") },
-                    singleLine = true,
+                    label = "Plan / Provider Name",
                     modifier = Modifier.weight(1.22f)
                 )
             }
 
             // Current 401(k) Balance (USD)
             val parsed401kBalance = unitPriceText.trim().toDoubleOrNull()
-            OutlinedTextField(
+            MeridianTextField(
                 value = unitPriceText,
                 onValueChange = {
                     unitPriceText = it
                     validationError = null
                 },
-                label = { Text("Current 401(k) Balance (USD)") },
+                label = "Current 401(k) Balance (USD)",
                 supportingText = {
                     val helper = if (parsed401kBalance != null && parsed401kBalance > 0.0 && targetCurrency != CurrencyCode.USD) {
-                        "≈ ${Formatters.formatCurrency(parsed401kBalance * targetFxRate, targetCurrency, hidden = false)} at live FX"
+                        "≈ ${Formatters.formatCurrency(parsed401kBalance * targetFxRate, targetCurrency, hidden = false)} gross at live FX"
                     } else {
-                        "Enter current total vested 401(k) balance in USD"
+                        "Enter current gross vested 401(k) balance in USD"
                     }
                     Text(text = helper, style = MaterialTheme.typography.labelSmall)
                 },
-                singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -2645,25 +2636,23 @@ private fun AddEditAssetSheetContent(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedTextField(
+                        MeridianTextField(
                             value = monthly401kContribText,
                             onValueChange = {
                                 monthly401kContribText = it
                                 validationError = null
                             },
-                            label = { Text("Your Contrib. / mo") },
-                            singleLine = true,
+                            label = "Your Contrib. / mo",
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedTextField(
+                        MeridianTextField(
                             value = employerMatchText,
                             onValueChange = {
                                 employerMatchText = it
                                 validationError = null
                             },
-                            label = { Text("Employer Match / mo") },
-                            singleLine = true,
+                            label = "Employer Match / mo",
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
@@ -2683,6 +2672,70 @@ private fun AddEditAssetSheetContent(
                     )
                 }
             }
+
+            // Early Withdrawal Penalty Card
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, LocalMeridianColors.current.cardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Early Withdrawal Penalty",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Deduct penalty if withdrawing before retirement age",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        MeridianSwitch(
+                            checked = apply401kPenalty,
+                            onCheckedChange = {
+                                apply401kPenalty = it
+                                validationError = null
+                            }
+                        )
+                    }
+                    if (apply401kPenalty) {
+                        MeridianTextField(
+                            value = earlyPenaltyPctText,
+                            onValueChange = {
+                                earlyPenaltyPctText = it
+                                validationError = null
+                            },
+                            label = "Penalty Percentage (%)",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        val penPctVal = (earlyPenaltyPctText.trim().toDoubleOrNull() ?: 10.0).coerceIn(0.0, 90.0)
+                        val previewText = if (parsed401kBalance != null && parsed401kBalance > 0.0) {
+                            val penAmt = parsed401kBalance * (penPctVal / 100.0)
+                            val netAmt = (parsed401kBalance - penAmt).coerceAtLeast(0.0)
+                            "Gross ${Formatters.formatWholeCurrency(parsed401kBalance, CurrencyCode.USD, hidden = false)} − ${penPctVal.toInt()}% (${Formatters.formatWholeCurrency(penAmt, CurrencyCode.USD, hidden = false)}) → ${Formatters.formatWholeCurrency(netAmt, CurrencyCode.USD, hidden = false)} net counted in Total Assets & Forecast"
+                        } else {
+                            "Default 10% early withdrawal penalty (or include estimated tax withholding). Counted balance = gross minus penalty %."
+                        }
+                        Text(
+                            text = previewText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
         } else {
             // Ticker / Label + Live Web Projection Query Button
             Row(
@@ -2690,32 +2743,27 @@ private fun AddEditAssetSheetContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                MeridianTextField(
                     value = symbol,
                     onValueChange = { input ->
                         symbol = input.uppercase(Locale.US)
                         validationError = null
                         onTickerQueryChanged(input, assetClass)
                     },
-                    label = {
-                        Text(
-                            when (assetClass) {
-                                AssetClass.STOCK_ETF -> "Ticker (e.g. VOO, AAPL)"
-                                AssetClass.CRYPTO -> "Coin (e.g. BTC-USD, ETH)"
-                                AssetClass.CASH_HYSA -> "Label (e.g. HYSA)"
-                                AssetClass.BOND_CUSTOM -> "Label (e.g. TBILL)"
-                                AssetClass.REAL_ESTATE -> "Tag (e.g. HOME)"
-                                AssetClass.RETIREMENT_401K -> "Tag (e.g. 401K)"
-                            }
-                        )
+                    label = when (assetClass) {
+                        AssetClass.STOCK_ETF -> "Ticker (e.g. VOO, AAPL)"
+                        AssetClass.CRYPTO -> "Coin (e.g. BTC-USD, ETH)"
+                        AssetClass.CASH_HYSA -> "Label (e.g. HYSA)"
+                        AssetClass.BOND_CUSTOM -> "Label (e.g. TBILL)"
+                        AssetClass.REAL_ESTATE -> "Tag (e.g. HOME)"
+                        AssetClass.RETIREMENT_401K -> "Tag (e.g. 401K)"
                     },
-                    singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                     modifier = Modifier.weight(1f)
                 )
 
                 if (assetClass.isMarketTracked) {
-                    Button(
+                    MeridianPrimaryButton(
                         onClick = {
                             onFetchProjection(symbol, assetClass) { result ->
                                 symbol = result.symbol
@@ -2729,7 +2777,6 @@ private fun AddEditAssetSheetContent(
                             }
                         },
                         enabled = symbol.isNotBlank() && !lookupState.isFetchingProjection,
-                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.height(54.dp)
                     ) {
                         if (lookupState.isFetchingProjection) {
@@ -2812,11 +2859,10 @@ private fun AddEditAssetSheetContent(
                 }
             }
 
-            OutlinedTextField(
+            MeridianTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Display Name") },
-                singleLine = true,
+                label = "Display Name",
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -2880,23 +2926,21 @@ private fun AddEditAssetSheetContent(
                     assetClass == AssetClass.CASH_HYSA -> "Amount (USD)"
                     else -> if (isVesting) "Gross Shares" else "Quantity"
                 }
-                OutlinedTextField(
+                MeridianTextField(
                     value = quantityText,
                     onValueChange = {
                         quantityText = it
                         validationError = null
                     },
-                    label = { Text(qtyLabel) },
-                    singleLine = true,
+                    label = qtyLabel,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
 
-                OutlinedTextField(
+                MeridianTextField(
                     value = unitPriceText,
                     onValueChange = { unitPriceText = it },
-                    label = { Text("Unit Price (USD)") },
-                    singleLine = true,
+                    label = "Unit Price (USD)",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
                 )
@@ -2989,9 +3033,8 @@ private fun AddEditAssetSheetContent(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
+                            MeridianOutlinedButton(
                                 onClick = { showDatePicker = true },
-                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1.15f)
                                     .height(54.dp)
@@ -3000,14 +3043,13 @@ private fun AddEditAssetSheetContent(
                                 Text("Vest: $dateStr")
                             }
 
-                            OutlinedTextField(
+                            MeridianTextField(
                                 value = taxWithholdingText,
                                 onValueChange = {
                                     taxWithholdingText = it
                                     validationError = null
                                 },
-                                label = { Text("Tax (%)") },
-                                singleLine = true,
+                                label = "Tax (%)",
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 modifier = Modifier.weight(0.85f)
                             )
@@ -3031,20 +3073,16 @@ private fun AddEditAssetSheetContent(
             }
         }
 
-        OutlinedTextField(
+        MeridianTextField(
             value = ratePercentText,
             onValueChange = {
                 ratePercentText = it
                 rateSource = "Custom user rate"
             },
-            label = {
-                Text(
-                    when (assetClass) {
-                        AssetClass.REAL_ESTATE -> "Avg Annual Appreciation Rate (%)"
-                        AssetClass.RETIREMENT_401K -> "Expected Annual Return (%)"
-                        else -> "Avg Projected Annual Rate (%)"
-                    }
-                )
+            label = when (assetClass) {
+                AssetClass.REAL_ESTATE -> "Avg Annual Appreciation Rate (%)"
+                AssetClass.RETIREMENT_401K -> "Expected Annual Return (%)"
+                else -> "Avg Projected Annual Rate (%)"
             },
             supportingText = {
                 Text(
@@ -3052,7 +3090,6 @@ private fun AddEditAssetSheetContent(
                     style = MaterialTheme.typography.labelSmall
                 )
             },
-            singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth()
         )
@@ -3090,7 +3127,7 @@ private fun AddEditAssetSheetContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    MeridianSwitch(
                         checked = includeInDashboard,
                         onCheckedChange = {
                             includeInDashboard = it
@@ -3116,7 +3153,7 @@ private fun AddEditAssetSheetContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    MeridianSwitch(
                         checked = includeInForecast,
                         onCheckedChange = {
                             includeInForecast = it
@@ -3141,14 +3178,13 @@ private fun AddEditAssetSheetContent(
                 .padding(top = 4.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedButton(
+            MeridianOutlinedButton(
                 onClick = onCancel,
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Text("Cancel")
             }
-            Button(
+            MeridianPrimaryButton(
                 onClick = {
                     val isRe = assetClass == AssetClass.REAL_ESTATE
                     val is401k = assetClass == AssetClass.RETIREMENT_401K
@@ -3192,6 +3228,11 @@ private fun AddEditAssetSheetContent(
                     } else {
                         0.0
                     }
+                    val earlyPenPct = if (is401k && apply401kPenalty) {
+                        earlyPenaltyPctText.trim().toDoubleOrNull()
+                    } else {
+                        10.0
+                    }
 
                     when {
                         cleanSymbol.isBlank() -> validationError = "Enter a ticker or asset label"
@@ -3203,6 +3244,8 @@ private fun AddEditAssetSheetContent(
                             validationError = "Enter a valid monthly employee contribution (USD)"
                         is401k && (match401kMo == null || match401kMo < 0.0) ->
                             validationError = "Enter a valid monthly employer match (USD)"
+                        is401k && apply401kPenalty && (earlyPenPct == null || earlyPenPct < 0.0 || earlyPenPct > 90.0) ->
+                            validationError = "Enter an early withdrawal penalty between 0% and 90%"
                         !isBalanceAsset && (inputQty == null || inputQty <= 0.0) ->
                             validationError = "Enter a valid positive quantity"
                         !isBalanceAsset && (finalQty == null || finalQty <= 0.0) ->
@@ -3258,13 +3301,18 @@ private fun AddEditAssetSheetContent(
                                     includeInForecast = includeInForecast,
                                     monthlyContributionUsd = if (is401k) (emp401kMo ?: 0.0) else 0.0,
                                     employerMatchMonthlyUsd = if (is401k) (match401kMo ?: 0.0) else 0.0,
-                                    isRoth401k = is401k && isRoth401k
+                                    isRoth401k = is401k && isRoth401k,
+                                    apply401kEarlyWithdrawalPenalty = is401k && apply401kPenalty,
+                                    earlyWithdrawalPenaltyPercent = if (is401k && apply401kPenalty) {
+                                        ((earlyPenPct ?: 10.0) / 100.0).coerceIn(0.0, 0.90)
+                                    } else {
+                                        0.10
+                                    }
                                 )
                             )
                         }
                     }
                 },
-                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Text(if (initialHolding == null) "Save Asset" else "Update")

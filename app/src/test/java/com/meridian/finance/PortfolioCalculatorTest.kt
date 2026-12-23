@@ -918,4 +918,88 @@ class PortfolioCalculatorTest {
         assertEquals(listOf("401K"), forecast.assetRows.map { it.symbol })
         assertEquals(1, forecast.excludedForecastCount)
     }
+
+    @Test
+    fun retirement401k_earlyWithdrawalPenaltyReducesDashboardAndForecastByExactPercent() {
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        val base401k = AssetHolding(
+            id = 60L,
+            symbol = "401K",
+            name = "Vanguard 401(k)",
+            assetClass = AssetClass.RETIREMENT_401K,
+            quantity = 1.0,
+            projectedAnnualRate = 0.08,
+            rateSource = "Default 401(k) benchmark",
+            manualUnitPriceUsd = 100_000.0,
+            lastClosePriceUsd = 100_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 1L,
+            monthlyContributionUsd = 1_000.0,
+            employerMatchMonthlyUsd = 500.0,
+            isRoth401k = false,
+            apply401kEarlyWithdrawalPenalty = false,
+            earlyWithdrawalPenaltyPercent = 0.15
+        )
+        val penalized401k = base401k.copy(apply401kEarlyWithdrawalPenalty = true)
+
+        // Gross vs Net balance checks
+        assertEquals(100_000.0, base401k.gross401kBalanceUsd, 0.01)
+        assertEquals(100_000.0, base401k.retirementBalanceUsd, 0.01)
+        assertEquals(100_000.0, penalized401k.gross401kBalanceUsd, 0.01)
+        assertEquals(85_000.0, penalized401k.retirementBalanceUsd, 0.01)
+        assertEquals(15_000.0, penalized401k.earlyWithdrawalPenaltyUsd, 0.01)
+
+        // Dashboard valuation: middle column (unitPrice) shows gross, totalValue shows net (-15%)
+        val valPen = PortfolioCalculator.buildValuations(
+            holdings = listOf(penalized401k),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            filterForDashboard = true
+        ).first()
+        assertEquals(100_000.0, valPen.unitPriceDisplay, 0.01)
+        assertEquals(85_000.0, valPen.totalValueUsd, 0.01)
+
+        // Historical chart ends at net after-penalty value
+        val histPen = PortfolioCalculator.buildHistoricalSeries(
+            holdings = listOf(penalized401k),
+            eodHistoryBySymbol = emptyMap(),
+            liveQuotes = emptyMap(),
+            intradayBySymbol = emptyMap(),
+            range = TimeRange.Y1,
+            fxRateFromUsd = 1.0,
+            now = now
+        )
+        assertEquals(85_000.0, histPen.last().value, 0.01)
+
+        // Portfolio Forecast & Single-Asset Forecast both equal exactly 85% of gross projected balance
+        val fcGross = PortfolioCalculator.buildForecast(
+            holdings = listOf(base401k),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y10,
+            now = now
+        )
+        val fcPen = PortfolioCalculator.buildForecast(
+            holdings = listOf(penalized401k),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y10,
+            now = now
+        )
+        assertEquals(fcGross.projectedBaseDisplay * 0.85, fcPen.projectedBaseDisplay, 0.5)
+        assertEquals(85_000.0, fcPen.currentTotalDisplay, 0.01)
+        assertTrue(fcPen.assetRows.first().modelLabel.contains("-15% pen."))
+
+        val singlePen = PortfolioCalculator.buildSingleAssetForecast(
+            holding = penalized401k,
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y10,
+            now = now
+        )
+        val penProj = requireNotNull(singlePen.retirement401kProjection)
+        assertEquals(fcPen.projectedBaseDisplay, singlePen.projectedBaseDisplay, 0.5)
+        assertEquals(fcGross.projectedBaseDisplay, penProj.grossProjectedBalance, 0.5)
+        assertEquals(fcGross.projectedBaseDisplay * 0.15, penProj.penaltyAmount, 0.5)
+    }
 }
