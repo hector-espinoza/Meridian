@@ -38,7 +38,12 @@ data class AssetEntity(
     val isMortgaged: Boolean = false,
     val mortgageBalanceUsd: Double = 0.0,
     val mortgageMonthlyPaymentUsd: Double = 0.0,
-    val mortgageAnnualInterestRate: Double = 0.065
+    val mortgageAnnualInterestRate: Double = 0.065,
+    val includeInDashboard: Boolean = true,
+    val includeInForecast: Boolean = true,
+    val monthlyContributionUsd: Double = 0.0,
+    val employerMatchMonthlyUsd: Double = 0.0,
+    val isRoth401k: Boolean = false
 ) {
     fun toDomain(): AssetHolding = AssetHolding(
         id = id,
@@ -60,20 +65,26 @@ data class AssetEntity(
         isMortgaged = isMortgaged,
         mortgageBalanceUsd = mortgageBalanceUsd,
         mortgageMonthlyPaymentUsd = mortgageMonthlyPaymentUsd,
-        mortgageAnnualInterestRate = mortgageAnnualInterestRate
+        mortgageAnnualInterestRate = mortgageAnnualInterestRate,
+        includeInDashboard = includeInDashboard,
+        includeInForecast = includeInForecast,
+        monthlyContributionUsd = monthlyContributionUsd,
+        employerMatchMonthlyUsd = employerMatchMonthlyUsd,
+        isRoth401k = isRoth401k
     )
 
     companion object {
         fun fromDomain(holding: AssetHolding): AssetEntity {
             val isEquityVesting = holding.assetClass == AssetClass.STOCK_ETF && holding.isVesting
             val isRealEstate = holding.assetClass == AssetClass.REAL_ESTATE
+            val is401k = holding.assetClass == AssetClass.RETIREMENT_401K
             val isMortgaged = isRealEstate && holding.isMortgaged
             return AssetEntity(
                 id = holding.id,
                 symbol = holding.symbol.trim().uppercase(),
                 name = holding.name.trim(),
                 assetClassName = holding.assetClass.name,
-                quantity = if (isRealEstate) holding.quantity.coerceAtLeast(1.0) else holding.quantity,
+                quantity = if (isRealEstate || is401k) holding.quantity.coerceAtLeast(1.0) else holding.quantity,
                 projectedAnnualRate = holding.projectedAnnualRate,
                 rateSource = holding.rateSource,
                 manualUnitPriceUsd = holding.manualUnitPriceUsd,
@@ -92,7 +103,12 @@ data class AssetEntity(
                     holding.mortgageAnnualInterestRate.coerceIn(0.0, 0.35)
                 } else {
                     holding.propertyCountry.defaultMortgageApr
-                }
+                },
+                includeInDashboard = holding.includeInDashboard,
+                includeInForecast = holding.includeInForecast,
+                monthlyContributionUsd = if (is401k) holding.monthlyContributionUsd.coerceAtLeast(0.0) else 0.0,
+                employerMatchMonthlyUsd = if (is401k) holding.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
+                isRoth401k = is401k && holding.isRoth401k
             )
         }
     }

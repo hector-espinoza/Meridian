@@ -36,7 +36,12 @@ data class BackupHoldingDto(
     val isMortgaged: Boolean = false,
     val mortgageBalanceUsd: Double = 0.0,
     val mortgageMonthlyPaymentUsd: Double = 0.0,
-    val mortgageAnnualInterestRate: Double = 0.065
+    val mortgageAnnualInterestRate: Double = 0.065,
+    val includeInDashboard: Boolean? = null,
+    val includeInForecast: Boolean? = null,
+    val monthlyContributionUsd: Double = 0.0,
+    val employerMatchMonthlyUsd: Double = 0.0,
+    val isRoth401k: Boolean = false
 )
 
 @Serializable
@@ -46,6 +51,7 @@ data class BackupSettingsDto(
     val targetCurrencyCode: String = CurrencyCode.MXN.code,
     val convertToTargetCurrency: Boolean = true,
     val hideBalances: Boolean = false,
+    // Legacy v1-v3 global settings retained optional for backward-compatible backup imports
     val includeVestingInDashboard: Boolean = false,
     val includeVestingInForecast: Boolean = true,
     val includeRealEstateInDashboard: Boolean = true,
@@ -143,7 +149,12 @@ object EncryptedBackupManager {
                     isMortgaged = h.isRealEstate && h.isMortgaged,
                     mortgageBalanceUsd = if (h.isRealEstate && h.isMortgaged) h.mortgageBalanceUsd.coerceAtLeast(0.0) else 0.0,
                     mortgageMonthlyPaymentUsd = if (h.isRealEstate && h.isMortgaged) h.mortgageMonthlyPaymentUsd.coerceAtLeast(0.0) else 0.0,
-                    mortgageAnnualInterestRate = if (h.isRealEstate && h.isMortgaged) h.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) else h.propertyCountry.defaultMortgageApr
+                    mortgageAnnualInterestRate = if (h.isRealEstate && h.isMortgaged) h.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) else h.propertyCountry.defaultMortgageApr,
+                    includeInDashboard = h.includeInDashboard,
+                    includeInForecast = h.includeInForecast,
+                    monthlyContributionUsd = if (h.isRetirement401k) h.monthlyContributionUsd.coerceAtLeast(0.0) else 0.0,
+                    employerMatchMonthlyUsd = if (h.isRetirement401k) h.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
+                    isRoth401k = h.isRetirement401k && h.isRoth401k
                 )
             },
             settings = BackupSettingsDto(
@@ -152,10 +163,6 @@ object EncryptedBackupManager {
                 targetCurrencyCode = preferences.targetCurrency.code,
                 convertToTargetCurrency = preferences.convertToTargetCurrency,
                 hideBalances = preferences.hideBalances,
-                includeVestingInDashboard = preferences.includeVestingInDashboard,
-                includeVestingInForecast = preferences.includeVestingInForecast,
-                includeRealEstateInDashboard = preferences.includeRealEstateInDashboard,
-                includeRealEstateInForecast = preferences.includeRealEstateInForecast,
                 equityMeanReversionEnabled = preferences.equityMeanReversionEnabled,
                 realEstateStabilizationEnabled = preferences.realEstateStabilizationEnabled,
                 cryptoHalvingEnabled = preferences.cryptoHalvingConfig.enabled,
@@ -249,20 +256,32 @@ object EncryptedBackupManager {
                     String(plaintextBytes, StandardCharsets.UTF_8)
                 )
                 val nowMs = System.currentTimeMillis()
+                val s = payload.settings
                 val holdings = payload.holdings.mapIndexedNotNull { idx, dto ->
                     if (dto.symbol.isBlank() || dto.quantity <= 0.0) return@mapIndexedNotNull null
                     val ac = AssetClass.entries.firstOrNull { it.name == dto.assetClassName }
                         ?: AssetClass.STOCK_ETF
                     val isEquityVesting = ac == AssetClass.STOCK_ETF && dto.isVesting
                     val isRealEstate = ac == AssetClass.REAL_ESTATE
+                    val is401k = ac == AssetClass.RETIREMENT_401K
                     val isMortgaged = isRealEstate && dto.isMortgaged
                     val country = PropertyCountry.fromCode(dto.propertyCountryCode)
+                    val resolvedIncludeDash = dto.includeInDashboard ?: when {
+                        isEquityVesting -> s.includeVestingInDashboard
+                        isRealEstate -> s.includeRealEstateInDashboard
+                        else -> true
+                    }
+                    val resolvedIncludeFc = dto.includeInForecast ?: when {
+                        isEquityVesting -> s.includeVestingInForecast
+                        isRealEstate -> s.includeRealEstateInForecast
+                        else -> true
+                    }
                     AssetHolding(
                         id = 0L,
                         symbol = dto.symbol.trim().uppercase(),
                         name = dto.name.trim().ifBlank { dto.symbol.trim().uppercase() },
                         assetClass = ac,
-                        quantity = if (isRealEstate) dto.quantity.coerceAtLeast(1.0) else dto.quantity,
+                        quantity = if (isRealEstate || is401k) dto.quantity.coerceAtLeast(1.0) else dto.quantity,
                         projectedAnnualRate = dto.projectedAnnualRate.coerceIn(-0.50, 1.0),
                         rateSource = dto.rateSource.ifBlank { "Restored from backup" },
                         manualUnitPriceUsd = dto.manualUnitPriceUsd.coerceAtLeast(0.0),
@@ -277,11 +296,15 @@ object EncryptedBackupManager {
                         isMortgaged = isMortgaged,
                         mortgageBalanceUsd = if (isMortgaged) dto.mortgageBalanceUsd.coerceAtLeast(0.0) else 0.0,
                         mortgageMonthlyPaymentUsd = if (isMortgaged) dto.mortgageMonthlyPaymentUsd.coerceAtLeast(0.0) else 0.0,
-                        mortgageAnnualInterestRate = if (isMortgaged) dto.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) else country.defaultMortgageApr
+                        mortgageAnnualInterestRate = if (isMortgaged) dto.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) else country.defaultMortgageApr,
+                        includeInDashboard = resolvedIncludeDash,
+                        includeInForecast = resolvedIncludeFc,
+                        monthlyContributionUsd = if (is401k) dto.monthlyContributionUsd.coerceAtLeast(0.0) else 0.0,
+                        employerMatchMonthlyUsd = if (is401k) dto.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
+                        isRoth401k = is401k && dto.isRoth401k
                     )
                 }
 
-                val s = payload.settings
                 val restoredPrefs = UserPreferences(
                     themeMode = ThemeMode.entries.firstOrNull { it.name == s.themeModeName }
                         ?: ThemeMode.DARK,
@@ -291,10 +314,6 @@ object EncryptedBackupManager {
                         ?: CurrencyCode.MXN,
                     convertToTargetCurrency = s.convertToTargetCurrency,
                     hideBalances = s.hideBalances,
-                    includeVestingInDashboard = s.includeVestingInDashboard,
-                    includeVestingInForecast = s.includeVestingInForecast,
-                    includeRealEstateInDashboard = s.includeRealEstateInDashboard,
-                    includeRealEstateInForecast = s.includeRealEstateInForecast,
                     equityMeanReversionEnabled = s.equityMeanReversionEnabled,
                     realEstateStabilizationEnabled = s.realEstateStabilizationEnabled,
                     cryptoHalvingConfig = CryptoHalvingConfig(

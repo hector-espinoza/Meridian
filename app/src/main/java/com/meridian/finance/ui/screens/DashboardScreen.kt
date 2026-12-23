@@ -521,22 +521,13 @@ fun DashboardScreen(
                     }
                 }
 
-                if (uiState.portfolioStats.excludedVestingCount > 0 || uiState.portfolioStats.excludedRealEstateCount > 0) {
+                if (uiState.portfolioStats.excludedDashboardCount > 0) {
                     Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.5f))
                     Spacer(modifier = Modifier.height(8.dp))
-                    val notes = buildList {
-                        val vestCount = uiState.portfolioStats.excludedVestingCount
-                        if (vestCount > 0) {
-                            add("$vestCount vesting equity ${if (vestCount == 1) "grant" else "grants"} excluded")
-                        }
-                        val reCount = uiState.portfolioStats.excludedRealEstateCount
-                        if (reCount > 0) {
-                            add("$reCount real estate ${if (reCount == 1) "property" else "properties"} excluded")
-                        }
-                    }
+                    val count = uiState.portfolioStats.excludedDashboardCount
                     Text(
-                        text = "${notes.joinToString(" · ")} from Dashboard · toggle in Profile",
+                        text = "$count ${if (count == 1) "asset" else "assets"} excluded from Dashboard · edit asset in Profile",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -634,6 +625,7 @@ private fun AssetPerformanceDetailSheetContent(
                         )
                         val badgeLabel = when {
                             holding.isRealEstate -> "${holding.propertyCountry.shortLabel} Real Estate"
+                            holding.isRetirement401k -> if (holding.isRoth401k) "Roth 401(k)" else "401(k)"
                             holding.isUnvestedEquity -> "Vesting"
                             else -> holding.assetClass.shortLabel
                         }
@@ -682,6 +674,7 @@ private fun AssetPerformanceDetailSheetContent(
                 val heroLabel = scrubbedPoint?.label ?: when {
                     holding.isRealEstate && holding.isMortgaged -> "Net Property Equity"
                     holding.isRealEstate -> "Property Value"
+                    holding.isRetirement401k -> if (holding.isRoth401k) "Roth 401(k) Balance" else "401(k) Balance"
                     holding.isUnvestedEquity -> "Net Vesting Value"
                     else -> "Position Value"
                 }
@@ -839,6 +832,52 @@ private fun AssetPerformanceDetailSheetContent(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
+            }
+        } else if (holding.isRetirement401k) {
+            val empMonthlyDisplay = holding.monthlyContributionUsd * detail.fxRateFromUsd
+            val matchMonthlyDisplay = holding.employerMatchMonthlyUsd * detail.fxRateFromUsd
+            val totalMonthlyDisplay = holding.totalMonthly401kContributionUsd * detail.fxRateFromUsd
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Tax Treatment",
+                    value = if (holding.isRoth401k) "Roth" else "Traditional",
+                    subtext = if (holding.isRoth401k) "After-tax growth" else "Pre-tax deferred",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Expected Return",
+                    value = "${Formatters.formatAnnualRate(holding.projectedAnnualRate)}/yr",
+                    subtext = holding.rateSource,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Monthly Contrib.",
+                    value = if (totalMonthlyDisplay > 0.0) {
+                        "${Formatters.formatWholeCurrency(totalMonthlyDisplay, currency, hidden)}/mo"
+                    } else {
+                        "—"
+                    },
+                    subtext = if (totalMonthlyDisplay > 0.0) {
+                        "${Formatters.formatWholeCurrency(empMonthlyDisplay, currency, hidden)} you + ${Formatters.formatWholeCurrency(matchMonthlyDisplay, currency, hidden)} match"
+                    } else {
+                        "No recurring deposit"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Portfolio Weight",
+                    value = "${String.format(Locale.US, "%.1f", valuation.weightPercent)}%",
+                    subtext = "Of total assets",
+                    modifier = Modifier.weight(1f)
+                )
             }
         } else {
             val dayColor = if (valuation.dayChangeDisplay >= -0.004) extended.positive else extended.negative
@@ -1001,6 +1040,16 @@ private fun AssetBreakdownRow(
                                 .background(accentDot.copy(alpha = 0.16f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
+                    } else if (holding.isRetirement401k) {
+                        Text(
+                            text = if (holding.isRoth401k) "Roth" else "401(k)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accentDot,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accentDot.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
                     }
                 }
                 val qtySubtitle = when {
@@ -1010,6 +1059,7 @@ private fun AssetBreakdownRow(
                     }
                     holding.isRealEstate && holding.isMortgaged -> "Equity · Mortgaged"
                     holding.isRealEstate -> "Real Estate · Owned"
+                    holding.isRetirement401k -> if (holding.isRoth401k) "Roth 401(k) · Tax-Free" else "Trad 401(k) · Pre-Tax"
                     else -> "${Formatters.formatQuantity(holding.quantity)} · ${holding.assetClass.shortLabel}"
                 }
                 Text(
@@ -1022,8 +1072,8 @@ private fun AssetBreakdownRow(
             }
         }
 
-        // Unit price (or property market value) & 24h change
-        val unitText = if (holding.isRealEstate) {
+        // Unit price (or property market value / 401k balance) & 24h change
+        val unitText = if (holding.isRealEstate || holding.isRetirement401k) {
             Formatters.formatWholeCurrency(valuation.unitPriceDisplay, currency, hidden = hidden)
         } else {
             Formatters.formatCurrency(valuation.unitPriceDisplay, currency, hidden = false)
@@ -1045,7 +1095,7 @@ private fun AssetBreakdownRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = if (holding.isRealEstate) {
+                text = if (holding.isRealEstate || holding.isRetirement401k) {
                     "${Formatters.formatAnnualRate(holding.projectedAnnualRate)}/yr"
                 } else {
                     Formatters.formatPercent(valuation.dayChangePercent)

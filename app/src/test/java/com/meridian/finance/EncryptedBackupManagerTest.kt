@@ -34,7 +34,9 @@ class EncryptedBackupManagerTest {
             createdAtEpochMs = 100L,
             isVesting = true,
             vestingEpochDay = LocalDate.of(2027, 6, 15).toEpochDay(),
-            taxWithholdingPercent = 0.35
+            taxWithholdingPercent = 0.35,
+            includeInDashboard = false,
+            includeInForecast = true
         ),
         AssetHolding(
             id = 2L,
@@ -47,7 +49,9 @@ class EncryptedBackupManagerTest {
             manualUnitPriceUsd = 95_000.0,
             lastClosePriceUsd = 95_000.0,
             lastCloseEpochDay = LocalDate.of(2026, 12, 21).toEpochDay(),
-            createdAtEpochMs = 200L
+            createdAtEpochMs = 200L,
+            includeInDashboard = true,
+            includeInForecast = true
         ),
         AssetHolding(
             id = 3L,
@@ -66,7 +70,27 @@ class EncryptedBackupManagerTest {
             isMortgaged = true,
             mortgageBalanceUsd = 180_000.0,
             mortgageMonthlyPaymentUsd = 1_950.0,
-            mortgageAnnualInterestRate = 0.105
+            mortgageAnnualInterestRate = 0.105,
+            includeInDashboard = false,
+            includeInForecast = false
+        ),
+        AssetHolding(
+            id = 4L,
+            symbol = "ROTH-401K",
+            name = "Fidelity Roth 401(k)",
+            assetClass = AssetClass.RETIREMENT_401K,
+            quantity = 1.0,
+            projectedAnnualRate = 0.085,
+            rateSource = "Default 401(k) benchmark",
+            manualUnitPriceUsd = 85_000.0,
+            lastClosePriceUsd = 85_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 400L,
+            includeInDashboard = true,
+            includeInForecast = true,
+            monthlyContributionUsd = 1_500.0,
+            employerMatchMonthlyUsd = 500.0,
+            isRoth401k = true
         )
     )
 
@@ -76,10 +100,6 @@ class EncryptedBackupManagerTest {
         targetCurrency = CurrencyCode.EUR,
         convertToTargetCurrency = true,
         hideBalances = true,
-        includeVestingInDashboard = true,
-        includeVestingInForecast = true,
-        includeRealEstateInDashboard = false,
-        includeRealEstateInForecast = false,
         equityMeanReversionEnabled = false,
         realEstateStabilizationEnabled = false,
         cryptoHalvingConfig = CryptoHalvingConfig(
@@ -94,7 +114,7 @@ class EncryptedBackupManagerTest {
     )
 
     @Test
-    fun encryptAndDecrypt_roundTripPreservesHoldingsVestingAndSettings() {
+    fun encryptAndDecrypt_roundTripPreservesHoldingsVesting401kAndSettings() {
         val encryptPass = "Meridian-Vault-2026!".toCharArray()
         val encrypted = EncryptedBackupManager.encryptBackup(
             holdings = sampleHoldings(),
@@ -111,17 +131,20 @@ class EncryptedBackupManagerTest {
         assertFalse(rawText.contains("AMZN"))
         assertFalse(rawText.contains("BTC-USD"))
         assertFalse(rawText.contains("Polanco"))
+        assertFalse(rawText.contains("ROTH-401K"))
 
         val decryptPass = "Meridian-Vault-2026!".toCharArray()
         val restored = EncryptedBackupManager.decryptBackup(encrypted, decryptPass)
         assertTrue(decryptPass.all { it == '\u0000' })
 
-        assertEquals(3, restored.holdings.size)
+        assertEquals(4, restored.holdings.size)
         val amzn = restored.holdings.first { it.symbol == "AMZN" }
         assertTrue(amzn.isUnvestedEquity)
         assertEquals(100.0, amzn.quantity, 0.001)
         assertEquals(0.35, amzn.taxWithholdingPercent, 0.0001)
         assertEquals(LocalDate.of(2027, 6, 15).toEpochDay(), amzn.vestingEpochDay)
+        assertFalse(amzn.includeInDashboard)
+        assertTrue(amzn.includeInForecast)
 
         val prop = restored.holdings.first { it.symbol == "MX-CDMX" }
         assertTrue(prop.isRealEstate)
@@ -133,12 +156,20 @@ class EncryptedBackupManagerTest {
         assertEquals(1_950.0, prop.mortgageMonthlyPaymentUsd, 0.01)
         assertEquals(0.105, prop.mortgageAnnualInterestRate, 0.0001)
         assertEquals(170_000.0, prop.currentEquityUsd, 0.01)
+        assertFalse(prop.includeInDashboard)
+        assertFalse(prop.includeInForecast)
+
+        val ret401k = restored.holdings.first { it.symbol == "ROTH-401K" }
+        assertTrue(ret401k.isRetirement401k)
+        assertTrue(ret401k.isRoth401k)
+        assertEquals(85_000.0, ret401k.retirementBalanceUsd, 0.01)
+        assertEquals(1_500.0, ret401k.monthlyContributionUsd, 0.01)
+        assertEquals(500.0, ret401k.employerMatchMonthlyUsd, 0.01)
+        assertTrue(ret401k.includeInDashboard)
+        assertTrue(ret401k.includeInForecast)
 
         assertEquals(AccentPalette.NORDIC_SAPPHIRE, restored.preferences.accentPalette)
         assertEquals(CurrencyCode.EUR, restored.preferences.targetCurrency)
-        assertTrue(restored.preferences.includeVestingInDashboard)
-        assertFalse(restored.preferences.includeRealEstateInDashboard)
-        assertFalse(restored.preferences.includeRealEstateInForecast)
         assertFalse(restored.preferences.equityMeanReversionEnabled)
         assertFalse(restored.preferences.realEstateStabilizationEnabled)
         assertEquals(3.5, restored.preferences.cryptoHalvingConfig.bullPeakMultiplier, 0.001)

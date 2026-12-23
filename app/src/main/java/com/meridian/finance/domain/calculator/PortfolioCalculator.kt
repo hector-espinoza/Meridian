@@ -133,7 +133,9 @@ object PortfolioCalculator {
                 val converted = grant.copy(
                     quantity = netShares,
                     isVesting = false,
-                    vestingEpochDay = null
+                    vestingEpochDay = null,
+                    includeInDashboard = true,
+                    includeInForecast = true
                 )
                 vestedBySymbol[symbolKey] = converted
                 updatedById[converted.id] = converted
@@ -394,9 +396,58 @@ object PortfolioCalculator {
         return (pastMarket - cappedPastLoan).coerceAtLeast(0.0)
     }
 
+    data class Retirement401kProjection(
+        val projectedBalance: Double,
+        val totalEmployeeContributions: Double,
+        val totalEmployerMatch: Double,
+        val totalInvestmentGrowth: Double
+    )
+
+    /**
+     * Projects future 401(k) balance with monthly compounding of the existing balance plus recurring
+     * employee payroll contributions and employer match contributions.
+     */
+    fun project401kBalance(
+        balanceToday: Double,
+        annualReturnRate: Double,
+        monthlyEmployeeContribution: Double,
+        monthlyEmployerMatch: Double,
+        months: Int
+    ): Retirement401kProjection {
+        val safeBalance = balanceToday.coerceAtLeast(0.0)
+        val safeEmp = monthlyEmployeeContribution.coerceAtLeast(0.0)
+        val safeMatch = monthlyEmployerMatch.coerceAtLeast(0.0)
+        if (months <= 0) {
+            return Retirement401kProjection(
+                projectedBalance = safeBalance,
+                totalEmployeeContributions = 0.0,
+                totalEmployerMatch = 0.0,
+                totalInvestmentGrowth = 0.0
+            )
+        }
+        val monthlyRate = (1.0 + annualReturnRate.coerceIn(-0.30, 0.40)).pow(1.0 / 12.0) - 1.0
+        var balance = safeBalance
+        val monthlyAdded = safeEmp + safeMatch
+        for (m in 1..months) {
+            balance = balance * (1.0 + monthlyRate) + monthlyAdded
+        }
+        val totalEmp = safeEmp * months
+        val totalMatch = safeMatch * months
+        val growth = (balance - safeBalance - totalEmp - totalMatch)
+        return Retirement401kProjection(
+            projectedBalance = balance.coerceAtLeast(0.0),
+            totalEmployeeContributions = totalEmp,
+            totalEmployerMatch = totalMatch,
+            totalInvestmentGrowth = growth
+        )
+    }
+
     fun currentUnitPriceUsd(holding: AssetHolding, liveQuotes: Map<String, LiveQuote>): Double {
         if (holding.isRealEstate) {
             return holding.propertyMarketValueUsd
+        }
+        if (holding.isRetirement401k) {
+            return holding.retirementBalanceUsd
         }
         if (!holding.assetClass.isMarketTracked) {
             return if (holding.manualUnitPriceUsd > 0.0) holding.manualUnitPriceUsd else 1.0
@@ -411,10 +462,10 @@ object PortfolioCalculator {
     }
 
     private fun currentTotalValueUsd(holding: AssetHolding, liveQuotes: Map<String, LiveQuote>): Double {
-        return if (holding.isRealEstate) {
-            holding.currentEquityUsd
-        } else {
-            currentUnitPriceUsd(holding, liveQuotes) * holding.effectiveQuantity
+        return when {
+            holding.isRealEstate -> holding.currentEquityUsd
+            holding.isRetirement401k -> holding.retirementBalanceUsd
+            else -> currentUnitPriceUsd(holding, liveQuotes) * holding.effectiveQuantity
         }
     }
 
@@ -422,12 +473,12 @@ object PortfolioCalculator {
         holdings: List<AssetHolding>,
         liveQuotes: Map<String, LiveQuote>,
         fxRateFromUsd: Double,
-        includeVesting: Boolean = false,
-        includeRealEstate: Boolean = true
+        filterForDashboard: Boolean = true
     ): List<AssetValuation> {
-        val activeHoldings = holdings.filter { h ->
-            (includeVesting || !h.isUnvestedEquity) &&
-                (includeRealEstate || !h.isRealEstate)
+        val activeHoldings = if (filterForDashboard) {
+            holdings.filter { it.includeInDashboard }
+        } else {
+            holdings
         }
         if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
@@ -493,7 +544,7 @@ object PortfolioCalculator {
 
     /**
      * Builds a dedicated historical or intraday performance chart series for a single [holding]
-     * across any [TimeRange], using the exact same EOD/live/Real-Estate valuation model as the
+     * across any [TimeRange], using the exact same EOD/live/Real-Estate/401(k) valuation model as the
      * portfolio chart.
      */
     fun buildSingleAssetHistoricalSeries(
@@ -516,8 +567,7 @@ object PortfolioCalculator {
             range = range,
             fxRateFromUsd = fxRateFromUsd,
             now = now,
-            includeVesting = true,
-            includeRealEstate = true
+            filterForDashboard = false
         )
     }
 
@@ -529,12 +579,12 @@ object PortfolioCalculator {
         range: TimeRange,
         fxRateFromUsd: Double,
         now: Instant = Instant.now(),
-        includeVesting: Boolean = false,
-        includeRealEstate: Boolean = true
+        filterForDashboard: Boolean = true
     ): List<ChartPoint> {
-        val activeHoldings = holdings.filter { h ->
-            (includeVesting || !h.isUnvestedEquity) &&
-                (includeRealEstate || !h.isRealEstate)
+        val activeHoldings = if (filterForDashboard) {
+            holdings.filter { it.includeInDashboard }
+        } else {
+            holdings
         }
         if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
@@ -675,6 +725,7 @@ object PortfolioCalculator {
                 val symbol = holding.symbol.uppercase(Locale.US)
                 val holdingValUsd = when {
                     holding.isRealEstate -> holding.currentEquityUsd
+                    holding.isRetirement401k -> holding.retirementBalanceUsd
                     holding.assetClass.isMarketTracked -> {
                         val series = sortedIntraday[symbol].orEmpty()
                         val unitPrice = if (series.isNotEmpty()) {
@@ -707,8 +758,7 @@ object PortfolioCalculator {
     fun buildPortfolioStats(
         valuations: List<AssetValuation>,
         chartSeries: List<ChartPoint>,
-        excludedVestingCount: Int = 0,
-        excludedRealEstateCount: Int = 0
+        excludedDashboardCount: Int = 0
     ): PortfolioStats {
         val total = valuations.sumOf { it.totalValueDisplay }
         val firstVal = chartSeries.firstOrNull()?.value ?: total
@@ -752,21 +802,23 @@ object PortfolioCalculator {
             laggard = laggard,
             allocations = allocations,
             holdingCount = valuations.size,
-            excludedVestingCount = excludedVestingCount,
-            excludedRealEstateCount = excludedRealEstateCount
+            excludedDashboardCount = excludedDashboardCount
         )
     }
 
     /**
      * Projects future portfolio value monthly across the requested horizon using asset-class-specific models:
+     * - **Per-Asset Inclusion**: Only holdings with `includeInForecast == true` are included (unless
+     *   [respectPerAssetForecastFlag] is false for single-asset previews).
      * - **Equity (`STOCK_ETF`)**: Cumulative per-asset compounding with optional mean-reversion realism
-     *   after Year 3. Unvested equity (when [includeVestingInForecast] is true) steps in on its vesting
-     *   month at net-of-tax shares and compounds from there.
+     *   after Year 3. Unvested equity steps in on its vesting month at net-of-tax shares.
      * - **Crypto (`CRYPTO`)**: Configurable 4-year halving cycle simulation (when enabled in
      *   [cryptoHalvingConfig]), anchored cleanly to today's live value, or standard compounding when disabled.
-     * - **Real Estate (`REAL_ESTATE`)**: Optional (controlled by [includeRealEstateInForecast]). Appreciates
-     *   market value at country-based residential rate with optional affordability/aging stabilization cap
-     *   ([realEstateStabilizationEnabled]) while amortizing any mortgage monthly to compute future equity.
+     * - **Real Estate (`REAL_ESTATE`)**: Appreciates market value at country-based residential rate with
+     *   optional affordability/aging stabilization cap ([realEstateStabilizationEnabled]) while amortizing
+     *   any mortgage monthly to compute future property equity.
+     * - **401(k) (`RETIREMENT_401K`)**: Compounds balance monthly with recurring employee payroll
+     *   contributions and employer match.
      * - **Cash & Fixed Income (`CASH_HYSA`, `BOND_CUSTOM`)**: Steady APY / fixed-yield compounding.
      */
     fun buildForecast(
@@ -776,29 +828,28 @@ object PortfolioCalculator {
         horizon: ForecastHorizon,
         monthlyContributionDisplay: Double = 0.0,
         now: Instant = Instant.now(),
-        includeVestingInForecast: Boolean = true,
-        includeRealEstateInForecast: Boolean = true,
         equityMeanReversionEnabled: Boolean = true,
         realEstateStabilizationEnabled: Boolean = true,
-        cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
+        cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig(),
+        respectPerAssetForecastFlag: Boolean = true
     ): ForecastSummary {
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
-        val excludedRealEstateCount = if (includeRealEstateInForecast) {
+        val excludedForecastCount = if (respectPerAssetForecastFlag) {
+            holdings.count { !it.includeInForecast }
+        } else {
             0
-        } else {
-            holdings.count { it.isRealEstate }
         }
-        val filteredHoldings = if (includeRealEstateInForecast) {
-            holdings
+        val filteredHoldings = if (respectPerAssetForecastFlag) {
+            holdings.filter { it.includeInForecast }
         } else {
-            holdings.filter { !it.isRealEstate }
+            holdings
         }
 
         val valuations = buildValuations(
             holdings = filteredHoldings,
             liveQuotes = liveQuotes,
             fxRateFromUsd = safeFx,
-            includeVesting = includeVestingInForecast
+            filterForDashboard = false
         )
         val totalMonths = horizon.years * 12
         val startDate = ZonedDateTime.ofInstant(now, MARKET_ZONE).toLocalDate()
@@ -823,7 +874,7 @@ object PortfolioCalculator {
                 monthlyContributionDisplay = safeContribution,
                 series = emptyList(),
                 assetRows = emptyList(),
-                excludedRealEstateCount = excludedRealEstateCount
+                excludedForecastCount = excludedForecastCount
             )
         }
 
@@ -843,14 +894,19 @@ object PortfolioCalculator {
             if (vestMonths[idx] == 0) v.totalValueDisplay else 0.0
         }.sum()
 
-        // Allocate monthly DCA contributions across liquid vested holdings (excluding real estate if liquid holdings exist)
+        // Allocate monthly portfolio DCA across liquid vested holdings (excluding Real Estate & 401(k)
+        // when other liquid holdings exist, since 401(k) has its own recurring payroll contribution)
         val liquidVestedTotal = valuations.mapIndexed { idx, v ->
-            if (vestMonths[idx] == 0 && !v.holding.isRealEstate) v.totalValueDisplay else 0.0
+            if (vestMonths[idx] == 0 && !v.holding.isRealEstate && !v.holding.isRetirement401k) {
+                v.totalValueDisplay
+            } else {
+                0.0
+            }
         }.sum()
         val vestedTotalForWeights = currentTotal
         val weights = valuations.mapIndexed { idx, v ->
             when {
-                liquidVestedTotal > 0.0 && vestMonths[idx] == 0 && !v.holding.isRealEstate ->
+                liquidVestedTotal > 0.0 && vestMonths[idx] == 0 && !v.holding.isRealEstate && !v.holding.isRetirement401k ->
                     v.totalValueDisplay / liquidVestedTotal
                 liquidVestedTotal > 0.0 -> 0.0
                 vestedTotalForWeights > 0.0 && vestMonths[idx] == 0 ->
@@ -951,6 +1007,7 @@ object PortfolioCalculator {
                 AssetClass.CASH_HYSA -> 0.0075
                 AssetClass.BOND_CUSTOM -> 0.0125
                 AssetClass.REAL_ESTATE -> 0.0125
+                AssetClass.RETIREMENT_401K -> 0.0175
                 AssetClass.STOCK_ETF -> 0.0225
                 AssetClass.CRYPTO -> 0.045
             }
@@ -991,6 +1048,16 @@ object PortfolioCalculator {
                         stabilizationCapMultiple = h.propertyCountry.stabilizationCapMultiple
                     )
                     reProj.projectedEquity + (contrib * months)
+                }
+                AssetClass.RETIREMENT_401K -> {
+                    val retProj = project401kBalance(
+                        balanceToday = h.retirementBalanceUsd * safeFx,
+                        annualReturnRate = scenarioRate,
+                        monthlyEmployeeContribution = (h.monthlyContributionUsd * safeFx) + contrib,
+                        monthlyEmployerMatch = h.employerMatchMonthlyUsd * safeFx,
+                        months = months
+                    )
+                    retProj.projectedBalance
                 }
                 AssetClass.CASH_HYSA, AssetClass.BOND_CUSTOM -> {
                     projectStandard(valuation.totalValueDisplay, scenarioRate, contrib, months)
@@ -1046,12 +1113,15 @@ object PortfolioCalculator {
         val projectedLow = finalPoint.lowBand ?: projectedBase
         val projectedHigh = finalPoint.highBand ?: projectedBase
 
-        val totalInvested = currentTotal + (safeContribution * totalMonths)
+        val total401kEmployeeContribs = valuations.sumOf { v ->
+            if (v.holding.isRetirement401k) v.holding.monthlyContributionUsd.coerceAtLeast(0.0) * safeFx * totalMonths else 0.0
+        }
+        val totalInvested = currentTotal + (safeContribution * totalMonths) + total401kEmployeeContribs
         val totalGain = projectedBase - totalInvested
         val totalGainPct = if (totalInvested > 0.0) (totalGain / totalInvested) * 100.0 else 0.0
         val multiple = if (currentTotal > 0.0) projectedBase / currentTotal else 1.0
 
-        val weightedCagr = if (currentTotal > 0.0 && projectedBase > 0.0 && safeContribution == 0.0) {
+        val weightedCagr = if (currentTotal > 0.0 && projectedBase > 0.0 && safeContribution == 0.0 && total401kEmployeeContribs == 0.0) {
             (projectedBase / currentTotal).pow(1.0 / horizon.years.toDouble()) - 1.0
         } else if (currentTotal > 0.0) {
             valuations.mapIndexed { idx, v ->
@@ -1072,7 +1142,12 @@ object PortfolioCalculator {
             val vm = vestMonths[idx]
             val projectedVal = projectValuation(valuation, vm, contrib, totalMonths, scenario = 0)
             val startingValToday = if (vm == 0) valuation.totalValueDisplay else 0.0
-            val investedInAsset = startingValToday + (contrib * totalMonths)
+            val own401kEmpContrib = if (valuation.holding.isRetirement401k) {
+                valuation.holding.monthlyContributionUsd.coerceAtLeast(0.0) * safeFx * totalMonths
+            } else {
+                0.0
+            }
+            val investedInAsset = startingValToday + (contrib * totalMonths) + own401kEmpContrib
             val gain = projectedVal - investedInAsset
             val gainPct = if (investedInAsset > 0.0) {
                 (gain / investedInAsset) * 100.0
@@ -1121,6 +1196,16 @@ object PortfolioCalculator {
                         } else {
                             "${h.propertyCountry.shortLabel} $ratePctLabel$capNote · Amortizing"
                         }
+                    }
+                }
+                h.isRetirement401k -> {
+                    val taxTag = if (h.isRoth401k) "Roth" else "Trad"
+                    val monthlyTotalUsd = h.totalMonthly401kContributionUsd
+                    if (monthlyTotalUsd > 0.0) {
+                        val moStr = String.format(Locale.US, "$%,.0f/mo", monthlyTotalUsd)
+                        "$taxTag $ratePctLabel · +$moStr"
+                    } else {
+                        "$taxTag 401(k) · $ratePctLabel"
                     }
                 }
                 h.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled -> {
@@ -1190,7 +1275,119 @@ object PortfolioCalculator {
             monthlyContributionDisplay = safeContribution,
             series = points,
             assetRows = futureRows,
-            excludedRealEstateCount = excludedRealEstateCount
+            excludedForecastCount = excludedForecastCount
+        )
+    }
+
+    data class SingleAssetForecast(
+        val holding: AssetHolding,
+        val horizon: ForecastHorizon,
+        val targetYear: Int,
+        val currentValueDisplay: Double,
+        val projectedBaseDisplay: Double,
+        val projectedConservativeDisplay: Double,
+        val projectedOptimisticDisplay: Double,
+        val projectedGainDisplay: Double,
+        val projectedGainPercent: Double,
+        val growthMultiple: Double,
+        val effectiveRateAtHorizon: Double,
+        val modelLabel: String,
+        val series: List<ChartPoint>,
+        val realEstateProjection: RealEstateProjection? = null,
+        val retirement401kProjection: Retirement401kProjection? = null
+    )
+
+    /**
+     * Builds a dedicated interactive Forecast projection series & contextual breakdown for a single
+     * [holding] across any [ForecastHorizon], matching the exact model used in the portfolio Forecast.
+     */
+    fun buildSingleAssetForecast(
+        holding: AssetHolding,
+        liveQuotes: Map<String, LiveQuote>,
+        fxRateFromUsd: Double,
+        horizon: ForecastHorizon,
+        now: Instant = Instant.now(),
+        equityMeanReversionEnabled: Boolean = true,
+        realEstateStabilizationEnabled: Boolean = true,
+        cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
+    ): SingleAssetForecast {
+        val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
+        val singleSummary = buildForecast(
+            holdings = listOf(holding),
+            liveQuotes = liveQuotes,
+            fxRateFromUsd = safeFx,
+            horizon = horizon,
+            monthlyContributionDisplay = 0.0,
+            now = now,
+            equityMeanReversionEnabled = equityMeanReversionEnabled,
+            realEstateStabilizationEnabled = realEstateStabilizationEnabled,
+            cryptoHalvingConfig = cryptoHalvingConfig,
+            respectPerAssetForecastFlag = false
+        )
+        val row = singleSummary.assetRows.firstOrNull()
+        val totalMonths = horizon.years * 12
+        val effectiveRate = when {
+            holding.assetClass == AssetClass.STOCK_ETF ->
+                effectiveEquityAnnualRate(holding.projectedAnnualRate, horizon.years.toDouble(), equityMeanReversionEnabled)
+            holding.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled ->
+                cryptoHalvingConfig.netCycleMultiplier.pow(1.0 / cryptoHalvingConfig.cycleLengthYears) - 1.0
+            holding.isRealEstate ->
+                effectiveRealEstateMarginalRate(
+                    annualAppreciationRate = holding.projectedAnnualRate,
+                    years = horizon.years.toDouble(),
+                    stabilizationEnabled = realEstateStabilizationEnabled,
+                    stabilizationCapMultiple = holding.propertyCountry.stabilizationCapMultiple
+                )
+            else -> holding.projectedAnnualRate
+        }
+        val reProj = if (holding.isRealEstate) {
+            projectRealEstateEquity(
+                marketValueToday = holding.propertyMarketValueUsd * safeFx,
+                mortgageBalanceToday = holding.effectiveMortgageBalanceUsd * safeFx,
+                annualAppreciationRate = holding.projectedAnnualRate,
+                mortgageAnnualInterestRate = holding.mortgageAnnualInterestRate,
+                monthlyMortgagePayment = holding.mortgageMonthlyPaymentUsd * safeFx,
+                months = totalMonths,
+                stabilizationEnabled = realEstateStabilizationEnabled,
+                stabilizationCapMultiple = holding.propertyCountry.stabilizationCapMultiple
+            )
+        } else {
+            null
+        }
+        val retProj = if (holding.isRetirement401k) {
+            project401kBalance(
+                balanceToday = holding.retirementBalanceUsd * safeFx,
+                annualReturnRate = holding.projectedAnnualRate,
+                monthlyEmployeeContribution = holding.monthlyContributionUsd * safeFx,
+                monthlyEmployerMatch = holding.employerMatchMonthlyUsd * safeFx,
+                months = totalMonths
+            )
+        } else {
+            null
+        }
+
+        val valuationToday = currentTotalValueUsd(holding, liveQuotes) * safeFx
+        val base = singleSummary.projectedBaseDisplay
+        val gain = row?.projectedGainDisplay ?: singleSummary.totalProjectedGainDisplay
+        val gainPct = row?.projectedGainPercent ?: singleSummary.totalProjectedGainPercent
+        val multiple = if (valuationToday > 0.0) base / valuationToday else 1.0
+
+        return SingleAssetForecast(
+            holding = holding,
+            horizon = horizon,
+            targetYear = singleSummary.targetYear,
+            currentValueDisplay = valuationToday,
+            projectedBaseDisplay = base,
+            projectedConservativeDisplay = singleSummary.projectedConservativeDisplay,
+            projectedOptimisticDisplay = singleSummary.projectedOptimisticDisplay,
+            projectedGainDisplay = gain,
+            projectedGainPercent = gainPct,
+            growthMultiple = multiple,
+            effectiveRateAtHorizon = effectiveRate,
+            modelLabel = row?.modelLabel ?: "",
+            series = singleSummary.series,
+            realEstateProjection = reProj,
+            retirement401kProjection = retProj
         )
     }
 

@@ -198,7 +198,7 @@ class PortfolioCalculatorTest {
     }
 
     @Test
-    fun vestingEquity_respectsDashboardToggleAndTaxWithholding() {
+    fun vestingEquity_respectsPerAssetDashboardFlagAndTaxWithholding() {
         val vested = AssetHolding(
             id = 1L,
             symbol = "AMZN",
@@ -211,30 +211,32 @@ class PortfolioCalculatorTest {
             lastClosePriceUsd = 200.0,
             lastCloseEpochDay = 0L,
             createdAtEpochMs = 1L,
-            isVesting = false
+            isVesting = false,
+            includeInDashboard = true
         )
-        val vesting = vested.copy(
+        val vestingExcluded = vested.copy(
             id = 2L,
             quantity = 100.0,
             isVesting = true,
             vestingEpochDay = LocalDate.of(2027, 6, 15).toEpochDay(),
-            taxWithholdingPercent = 0.35
+            taxWithholdingPercent = 0.35,
+            includeInDashboard = false
         )
 
         val excluded = PortfolioCalculator.buildValuations(
-            holdings = listOf(vested, vesting),
+            holdings = listOf(vested, vestingExcluded),
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
-            includeVesting = false
+            filterForDashboard = true
         )
         assertEquals(1, excluded.size)
         assertEquals(2_000.0, excluded.sumOf { it.totalValueUsd }, 0.01)
 
         val included = PortfolioCalculator.buildValuations(
-            holdings = listOf(vested, vesting),
+            holdings = listOf(vested, vestingExcluded.copy(includeInDashboard = true)),
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
-            includeVesting = true
+            filterForDashboard = true
         )
         assertEquals(2, included.size)
         // Vested: 10 * 200 = 2000; Vesting net: 100 * (1 - 0.35) * 200 = 65 * 200 = 13000 -> total 15000
@@ -323,12 +325,11 @@ class PortfolioCalculatorTest {
         )
 
         val forecast = PortfolioCalculator.buildForecast(
-            holdings = listOf(vestingGrant),
+            holdings = listOf(vestingGrant.copy(includeInForecast = true)),
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
             horizon = ForecastHorizon.Y1,
-            now = now,
-            includeVestingInForecast = true
+            now = now
         )
 
         // Today (month 0) is 0 because grant is still unvested
@@ -338,14 +339,14 @@ class PortfolioCalculatorTest {
         assertEquals(6_500.0, forecast.projectedBaseDisplay, 0.01)
 
         val excludedForecast = PortfolioCalculator.buildForecast(
-            holdings = listOf(vestingGrant),
+            holdings = listOf(vestingGrant.copy(includeInForecast = false)),
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
             horizon = ForecastHorizon.Y1,
-            now = now,
-            includeVestingInForecast = false
+            now = now
         )
         assertEquals(0.0, excludedForecast.projectedBaseDisplay, 0.01)
+        assertEquals(1, excludedForecast.excludedForecastCount)
     }
 
     @Test
@@ -579,33 +580,32 @@ class PortfolioCalculatorTest {
         assertEquals(proj30Y.projectedPropertyValue, proj30Y.projectedEquity, 0.01)
         assertTrue(proj30Y.projectedPropertyValue < 450_000.0 * PropertyCountry.US.stabilizationCapMultiple)
 
-        // Forecast toggle ON includes property equity; toggle OFF excludes it cleanly
-        val holdings = sampleHoldings() + house
+        // Per-asset includeInForecast flag ON includes property equity; OFF excludes it cleanly
+        val includedHoldings = sampleHoldings() + house.copy(includeInForecast = true)
+        val excludedHoldings = sampleHoldings() + house.copy(includeInForecast = false)
         val included = PortfolioCalculator.buildForecast(
-            holdings = holdings,
+            holdings = includedHoldings,
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
             horizon = ForecastHorizon.Y10,
-            now = now,
-            includeRealEstateInForecast = true
+            now = now
         )
         val excluded = PortfolioCalculator.buildForecast(
-            holdings = holdings,
+            holdings = excludedHoldings,
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
             horizon = ForecastHorizon.Y10,
-            now = now,
-            includeRealEstateInForecast = false
+            now = now
         )
-        assertEquals(0, included.excludedRealEstateCount)
-        assertEquals(1, excluded.excludedRealEstateCount)
+        assertEquals(0, included.excludedForecastCount)
+        assertEquals(1, excluded.excludedForecastCount)
         assertTrue(included.assetRows.any { it.symbol == "RE-HOME" })
         assertFalse(excluded.assetRows.any { it.symbol == "RE-HOME" })
         assertTrue(included.projectedBaseDisplay > excluded.projectedBaseDisplay + 400_000.0)
     }
 
     @Test
-    fun realEstate_dashboardIncludeToggleFiltersValuationsAndHistory() {
+    fun realEstate_perAssetDashboardFlagFiltersValuationsAndHistory() {
         val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
         val house = AssetHolding(
             id = 25L,
@@ -622,44 +622,41 @@ class PortfolioCalculatorTest {
             propertyCountry = PropertyCountry.US,
             isMortgaged = false
         )
-        val holdings = sampleHoldings() + house
+        val holdingsWithRe = sampleHoldings() + house.copy(includeInDashboard = true)
+        val holdingsWithoutRe = sampleHoldings() + house.copy(includeInDashboard = false)
 
         val withRe = PortfolioCalculator.buildValuations(
-            holdings = holdings,
+            holdings = holdingsWithRe,
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
-            includeVesting = false,
-            includeRealEstate = true
+            filterForDashboard = true
         )
         val withoutRe = PortfolioCalculator.buildValuations(
-            holdings = holdings,
+            holdings = holdingsWithoutRe,
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
-            includeVesting = false,
-            includeRealEstate = false
+            filterForDashboard = true
         )
         assertTrue(withRe.any { it.holding.isRealEstate })
         assertFalse(withoutRe.any { it.holding.isRealEstate })
         assertEquals(400_000.0, withRe.sumOf { it.totalValueUsd } - withoutRe.sumOf { it.totalValueUsd }, 0.01)
 
         val seriesWithoutRe = PortfolioCalculator.buildHistoricalSeries(
-            holdings = holdings,
+            holdings = holdingsWithoutRe,
             eodHistoryBySymbol = emptyMap(),
             liveQuotes = emptyMap(),
             intradayBySymbol = emptyMap(),
             range = TimeRange.Y1,
             fxRateFromUsd = 1.0,
             now = now,
-            includeVesting = false,
-            includeRealEstate = false
+            filterForDashboard = true
         )
         val stats = PortfolioCalculator.buildPortfolioStats(
             valuations = withoutRe,
             chartSeries = seriesWithoutRe,
-            excludedVestingCount = 0,
-            excludedRealEstateCount = 1
+            excludedDashboardCount = 1
         )
-        assertEquals(1, stats.excludedRealEstateCount)
+        assertEquals(1, stats.excludedDashboardCount)
         assertTrue(seriesWithoutRe.last().value < 200_000.0)
     }
 
@@ -722,8 +719,7 @@ class PortfolioCalculatorTest {
             liveQuotes = emptyMap(),
             fxRateFromUsd = 1.0,
             horizon = ForecastHorizon.Y5,
-            now = now,
-            includeVestingInForecast = true
+            now = now
         )
         val forecastGroups = PortfolioCalculator.groupForecastRowsForDisplay(forecast.assetRows)
         assertEquals(2, forecastGroups.size)
@@ -820,5 +816,106 @@ class PortfolioCalculatorTest {
             )
             assertEquals(2026 + horizon.years, summary.targetYear)
         }
+    }
+
+    @Test
+    fun retirement401k_compoundsContributionsEmployerMatchAndSingleAssetForecast() {
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        val plan401k = AssetHolding(
+            id = 40L,
+            symbol = "401K",
+            name = "Fidelity 401(k)",
+            assetClass = AssetClass.RETIREMENT_401K,
+            quantity = 1.0,
+            projectedAnnualRate = 0.085,
+            rateSource = "Default 401(k) benchmark",
+            manualUnitPriceUsd = 50_000.0,
+            lastClosePriceUsd = 50_000.0,
+            lastCloseEpochDay = 0L,
+            createdAtEpochMs = 1L,
+            includeInDashboard = true,
+            includeInForecast = true,
+            monthlyContributionUsd = 1_000.0,
+            employerMatchMonthlyUsd = 500.0,
+            isRoth401k = true
+        )
+
+        // Direct 10-year 401(k) projection check
+        val proj10Y = PortfolioCalculator.project401kBalance(
+            balanceToday = 50_000.0,
+            annualReturnRate = 0.085,
+            monthlyEmployeeContribution = 1_000.0,
+            monthlyEmployerMatch = 500.0,
+            months = 120
+        )
+        assertEquals(120_000.0, proj10Y.totalEmployeeContributions, 0.01)
+        assertEquals(60_000.0, proj10Y.totalEmployerMatch, 0.01)
+        assertTrue(proj10Y.totalInvestmentGrowth > 100_000.0)
+        assertEquals(
+            50_000.0 + proj10Y.totalEmployeeContributions + proj10Y.totalEmployerMatch + proj10Y.totalInvestmentGrowth,
+            proj10Y.projectedBalance,
+            0.05
+        )
+
+        // Valuation includes full 401(k) balance
+        val valuations = PortfolioCalculator.buildValuations(
+            holdings = listOf(plan401k),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            filterForDashboard = true
+        )
+        assertEquals(1, valuations.size)
+        assertEquals(50_000.0, valuations.first().totalValueUsd, 0.01)
+
+        // Single-asset forecast builds confidence-banded series & 401(k) breakdown
+        val singleForecast = PortfolioCalculator.buildSingleAssetForecast(
+            holding = plan401k,
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y10,
+            now = now
+        )
+        assertEquals(2036, singleForecast.targetYear)
+        assertEquals(50_000.0, singleForecast.currentValueDisplay, 0.01)
+        assertEquals(proj10Y.projectedBalance, singleForecast.projectedBaseDisplay, 1.0)
+        assertTrue(singleForecast.projectedConservativeDisplay < singleForecast.projectedBaseDisplay)
+        assertTrue(singleForecast.projectedBaseDisplay < singleForecast.projectedOptimisticDisplay)
+        assertNotNull(singleForecast.retirement401kProjection)
+        assertTrue(singleForecast.series.size >= 10)
+    }
+
+    @Test
+    fun perAssetVisibility_filtersDashboardAndForecastIndependently() {
+        val now = ZonedDateTime.of(2026, 12, 22, 12, 0, 0, 0, nyZone).toInstant()
+        val dashOnlyCash = AssetHolding(
+            id = 50L, symbol = "HYSA", name = "Emergency Fund", assetClass = AssetClass.CASH_HYSA,
+            quantity = 20_000.0, projectedAnnualRate = 0.04, rateSource = "APY",
+            manualUnitPriceUsd = 1.0, lastClosePriceUsd = 1.0, lastCloseEpochDay = 0L, createdAtEpochMs = 1L,
+            includeInDashboard = true, includeInForecast = false
+        )
+        val forecastOnly401k = AssetHolding(
+            id = 51L, symbol = "401K", name = "401(k)", assetClass = AssetClass.RETIREMENT_401K,
+            quantity = 1.0, projectedAnnualRate = 0.085, rateSource = "Default",
+            manualUnitPriceUsd = 80_000.0, lastClosePriceUsd = 80_000.0, lastCloseEpochDay = 0L, createdAtEpochMs = 2L,
+            includeInDashboard = false, includeInForecast = true, monthlyContributionUsd = 500.0
+        )
+
+        val dashValuations = PortfolioCalculator.buildValuations(
+            holdings = listOf(dashOnlyCash, forecastOnly401k),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            filterForDashboard = true
+        )
+        assertEquals(listOf("HYSA"), dashValuations.map { it.holding.symbol })
+
+        val forecast = PortfolioCalculator.buildForecast(
+            holdings = listOf(dashOnlyCash, forecastOnly401k),
+            liveQuotes = emptyMap(),
+            fxRateFromUsd = 1.0,
+            horizon = ForecastHorizon.Y5,
+            now = now
+        )
+        assertEquals(listOf("401K"), forecast.assetRows.map { it.symbol })
+        assertEquals(1, forecast.excludedForecastCount)
     }
 }

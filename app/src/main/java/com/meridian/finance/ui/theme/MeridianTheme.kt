@@ -34,7 +34,8 @@ data class MeridianExtendedColors(
     val cryptoColor: Color,
     val cashColor: Color,
     val bondColor: Color,
-    val realEstateColor: Color
+    val realEstateColor: Color,
+    val retirement401kColor: Color
 ) {
     fun colorForClass(assetClass: AssetClass): Color = when (assetClass) {
         AssetClass.STOCK_ETF -> equityColor
@@ -42,6 +43,7 @@ data class MeridianExtendedColors(
         AssetClass.CASH_HYSA -> cashColor
         AssetClass.BOND_CUSTOM -> bondColor
         AssetClass.REAL_ESTATE -> realEstateColor
+        AssetClass.RETIREMENT_401K -> retirement401kColor
     }
 }
 
@@ -56,7 +58,8 @@ val LocalMeridianColors = staticCompositionLocalOf {
         cryptoColor = Color(0xFF8B5CF6),
         cashColor = Color(0xFF38BDF8),
         bondColor = Color(0xFFF59E0B),
-        realEstateColor = Color(0xFFF97316)
+        realEstateColor = Color(0xFFF97316),
+        retirement401kColor = Color(0xFF06B6D4)
     )
 }
 
@@ -149,7 +152,8 @@ fun MeridianTheme(
             cryptoColor = Color(0xFF8B5CF6),
             cashColor = Color(0xFF38BDF8),
             bondColor = Color(0xFFF59E0B),
-            realEstateColor = Color(0xFFF97316)
+            realEstateColor = Color(0xFFF97316),
+            retirement401kColor = Color(0xFF06B6D4)
         )
     } else {
         MeridianExtendedColors(
@@ -162,7 +166,8 @@ fun MeridianTheme(
             cryptoColor = Color(0xFF7C3AED),
             cashColor = Color(0xFF0284C7),
             bondColor = Color(0xFFD97706),
-            realEstateColor = Color(0xFFEA580C)
+            realEstateColor = Color(0xFFEA580C),
+            retirement401kColor = Color(0xFF0891B2)
         )
     }
 

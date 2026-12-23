@@ -1,6 +1,8 @@
 package com.meridian.finance.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,17 +16,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,31 +47,44 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.meridian.finance.domain.calculator.PortfolioCalculator
+import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetForecastRow
+import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ForecastHorizon
+import com.meridian.finance.ui.ForecastDetailUiState
 import com.meridian.finance.ui.MeridianUiState
 import com.meridian.finance.ui.components.AnimatedHeroBalance
+import com.meridian.finance.ui.components.CurrencyConversionBar
 import com.meridian.finance.ui.components.MeridianLineChart
 import com.meridian.finance.ui.components.MetricTile
 import com.meridian.finance.ui.components.PillSelectorRow
-import com.meridian.finance.ui.components.CurrencyConversionBar
 import com.meridian.finance.ui.components.SleekCard
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
+private val forecastVestDateFmt = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForecastScreen(
     uiState: MeridianUiState,
+    forecastDetailState: ForecastDetailUiState?,
     onSelectHorizon: (ForecastHorizon) -> Unit,
     onToggleConvertCurrency: (Boolean) -> Unit,
     onMonthlyContributionChanged: (Double) -> Unit,
     onNavigateToProfileAdd: () -> Unit,
+    onOpenAssetDetail: (Long) -> Unit,
+    onCloseAssetDetail: () -> Unit,
+    onSelectDetailHorizon: (ForecastHorizon) -> Unit,
+    onEditHolding: (AssetHolding) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extended = LocalMeridianColors.current
@@ -110,9 +136,9 @@ fun ForecastScreen(
                 } else {
                     "Crypto CAGR"
                 }
-                val hasRealEstate = uiState.holdings.any { it.isRealEstate }
-                val reLabel = if (hasRealEstate) {
-                    if (prefs.includeRealEstateInForecast) " · Real Estate on" else " · Real Estate off"
+                val hasIncludedRealEstate = uiState.holdings.any { it.isRealEstate && it.includeInForecast }
+                val reLabel = if (hasIncludedRealEstate) {
+                    if (prefs.realEstateStabilizationEnabled) " · RE stabilized" else " · RE uncapped"
                 } else {
                     ""
                 }
@@ -213,7 +239,7 @@ fun ForecastScreen(
                     height = 208.dp,
                     showConfidenceBand = true,
                     showLivePulse = false,
-                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.includeVestingInForecast}_${prefs.includeRealEstateInForecast}_${prefs.realEstateStabilizationEnabled}_${prefs.cryptoHalvingConfig}",
+                    animationKey = "${forecast.horizon.name}_${forecast.monthlyContributionDisplay.roundToInt()}_${prefs.equityMeanReversionEnabled}_${prefs.realEstateStabilizationEnabled}_${prefs.cryptoHalvingConfig}_${forecast.assetRows.size}",
                     onScrubPointChanged = { scrubbedPoint = it }
                 )
 
@@ -347,7 +373,7 @@ fun ForecastScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "In ${forecast.horizon.label}",
+                        text = "In ${forecast.horizon.label} · Tap for details",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -414,14 +440,16 @@ fun ForecastScreen(
                             ForecastVestingGroupItem(
                                 group = group,
                                 currency = currency,
-                                hidden = hidden
+                                hidden = hidden,
+                                onOpenAssetDetail = onOpenAssetDetail
                             )
                         } else {
                             val singleRow = group.primaryRow ?: group.vestingRows.first()
                             ForecastAssetRowItem(
                                 row = singleRow,
                                 currency = currency,
-                                hidden = hidden
+                                hidden = hidden,
+                                onClick = { onOpenAssetDetail(singleRow.holdingId) }
                             )
                         }
                         if (index < groupedRows.lastIndex) {
@@ -430,13 +458,13 @@ fun ForecastScreen(
                     }
                 }
 
-                if (forecast.excludedRealEstateCount > 0) {
+                if (forecast.excludedForecastCount > 0) {
                     Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.5f))
                     Spacer(modifier = Modifier.height(8.dp))
-                    val count = forecast.excludedRealEstateCount
+                    val count = forecast.excludedForecastCount
                     Text(
-                        text = "$count real estate ${if (count == 1) "property" else "properties"} excluded from forecast · toggle in Profile",
+                        text = "$count ${if (count == 1) "asset" else "assets"} excluded from Forecast · edit asset in Profile",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -455,16 +483,392 @@ fun ForecastScreen(
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
     }
+
+    if (forecastDetailState != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onCloseAssetDetail,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            ForecastAssetDetailSheetContent(
+                detail = forecastDetailState,
+                onSelectHorizon = onSelectDetailHorizon,
+                onEdit = {
+                    val target = forecastDetailState.forecast.holding
+                    onCloseAssetDetail()
+                    onEditHolding(target)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ForecastAssetDetailSheetContent(
+    detail: ForecastDetailUiState,
+    onSelectHorizon: (ForecastHorizon) -> Unit,
+    onEdit: () -> Unit
+) {
+    val extended = LocalMeridianColors.current
+    val sf = detail.forecast
+    val holding = sf.holding
+    val currency = detail.activeCurrency
+    val hidden = detail.hideBalances
+    val classColor = extended.colorForClass(holding.assetClass)
+
+    var scrubbedPoint by remember(holding.id, detail.selectedHorizon) { mutableStateOf<ChartPoint?>(null) }
+
+    val displayedYear = scrubbedPoint?.let {
+        Instant.ofEpochMilli(it.timestampEpochMs).atZone(ZoneId.of("America/New_York")).year
+    } ?: sf.targetYear
+    val displayedValue = scrubbedPoint?.value ?: sf.projectedBaseDisplay
+    val displayedLow = scrubbedPoint?.lowBand ?: sf.projectedConservativeDisplay
+    val displayedHigh = scrubbedPoint?.highBand ?: sf.projectedOptimisticDisplay
+    val displayedGain = if (scrubbedPoint != null) {
+        displayedValue - sf.currentValueDisplay
+    } else {
+        sf.projectedGainDisplay
+    }
+    val displayedGainPct = if (scrubbedPoint != null && sf.currentValueDisplay > 0.0) {
+        (displayedGain / sf.currentValueDisplay) * 100.0
+    } else {
+        sf.projectedGainPercent
+    }
+    val isPositive = displayedGain >= -0.004
+    val accentColor = if (isPositive) MaterialTheme.colorScheme.primary else extended.negative
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Header: symbol, class badge, name & quick Edit button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(classColor)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = holding.symbol,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val badgeLabel = when {
+                            holding.isRealEstate -> "${holding.propertyCountry.shortLabel} Real Estate"
+                            holding.isRetirement401k -> if (holding.isRoth401k) "Roth 401(k)" else "401(k)"
+                            holding.isUnvestedEquity -> "Vesting"
+                            else -> holding.assetClass.shortLabel
+                        }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = classColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(classColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        text = holding.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = onEdit,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Edit asset",
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Edit", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        // Hero projected value + confidence band chart
+        SleekCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val heroLabel = scrubbedPoint?.label ?: when {
+                    holding.isRealEstate -> "Projected Property Equity · ${sf.horizon.label}"
+                    holding.isRetirement401k -> "Projected 401(k) · ${sf.horizon.label}"
+                    holding.isUnvestedEquity -> "Projected Net Vesting · ${sf.horizon.label}"
+                    else -> "Projected Value · ${sf.horizon.label}"
+                }
+                Text(
+                    text = heroLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "${String.format(Locale.US, "%.2f", sf.growthMultiple)}x",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accentColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            AnimatedHeroBalance(
+                amount = displayedValue,
+                currency = currency,
+                hidden = hidden
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "${
+                        Formatters.formatCompactCurrency(displayedGain, currency, hidden)
+                    } (${Formatters.formatPercent(displayedGainPct)})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor
+                )
+                Text(
+                    text = if (scrubbedPoint != null) "vs today" else "projected growth",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (sf.series.size >= 2) {
+                    "Year: $displayedYear · Range: ${
+                        Formatters.formatCompactCurrency(displayedLow, currency, hidden)
+                    } – ${
+                        Formatters.formatCompactCurrency(displayedHigh, currency, hidden)
+                    }"
+                } else {
+                    "Year: $displayedYear"
+                },
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            MeridianLineChart(
+                points = sf.series,
+                lineColor = accentColor,
+                height = 186.dp,
+                showConfidenceBand = true,
+                showLivePulse = false,
+                animationKey = "${holding.id}_${detail.selectedHorizon.name}",
+                onScrubPointChanged = { scrubbedPoint = it }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            PillSelectorRow(
+                items = ForecastHorizon.entries,
+                selected = detail.selectedHorizon,
+                labelOf = { it.label },
+                onSelected = onSelectHorizon
+            )
+        }
+
+        // Contextual forecast metrics per asset class
+        if (holding.isRetirement401k && sf.retirement401kProjection != null) {
+            val rp = sf.retirement401kProjection
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Current Balance",
+                    value = Formatters.formatCompactCurrency(sf.currentValueDisplay, currency, hidden),
+                    subtext = if (holding.isRoth401k) "Roth (After-Tax)" else "Traditional (Pre-Tax)",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Investment Growth",
+                    value = Formatters.formatCompactCurrency(rp.totalInvestmentGrowth, currency, hidden),
+                    subtext = "${Formatters.formatAnnualRate(holding.projectedAnnualRate)}/yr compounded",
+                    subtextColor = extended.positive,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Your Contributions",
+                    value = Formatters.formatCompactCurrency(rp.totalEmployeeContributions, currency, hidden),
+                    subtext = "${Formatters.formatWholeCurrency(holding.monthlyContributionUsd * detail.fxRateFromUsd, currency, hidden)}/mo × ${sf.horizon.years}Y",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Employer Match",
+                    value = Formatters.formatCompactCurrency(rp.totalEmployerMatch, currency, hidden),
+                    subtext = "${Formatters.formatWholeCurrency(holding.employerMatchMonthlyUsd * detail.fxRateFromUsd, currency, hidden)}/mo × ${sf.horizon.years}Y",
+                    subtextColor = if (rp.totalEmployerMatch > 0.0) extended.positive else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else if (holding.isRealEstate && sf.realEstateProjection != null) {
+            val re = sf.realEstateProjection
+            val principalPaid = ((holding.effectiveMortgageBalanceUsd * detail.fxRateFromUsd) - re.remainingMortgage).coerceAtLeast(0.0)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Today's Equity",
+                    value = Formatters.formatCompactCurrency(sf.currentValueDisplay, currency, hidden),
+                    subtext = holding.propertyCountry.displayName,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Property in ${sf.targetYear}",
+                    value = Formatters.formatCompactCurrency(re.projectedPropertyValue, currency, hidden),
+                    subtext = "${Formatters.formatAnnualRate(sf.effectiveRateAtHorizon)}/yr marginal",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Mortgage in ${sf.targetYear}",
+                    value = if (re.remainingMortgage > 0.5) {
+                        Formatters.formatCompactCurrency(re.remainingMortgage, currency, hidden)
+                    } else {
+                        "Paid Off"
+                    },
+                    subtext = if (holding.isMortgaged) {
+                        "${Formatters.formatCompactCurrency(principalPaid, currency, hidden)} principal paid"
+                    } else {
+                        "100% owned"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Range in ${sf.targetYear}",
+                    value = Formatters.formatCompactCurrency(sf.projectedConservativeDisplay, currency, hidden),
+                    subtext = "Up to ${Formatters.formatCompactCurrency(sf.projectedOptimisticDisplay, currency, hidden)}",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = if (holding.isUnvestedEquity) "Current Status" else "Today's Value",
+                    value = if (holding.isUnvestedEquity && sf.currentValueDisplay <= 0.0) {
+                        "Unvested"
+                    } else {
+                        Formatters.formatCompactCurrency(sf.currentValueDisplay, currency, hidden)
+                    },
+                    subtext = if (holding.isUnvestedEquity) {
+                        "${Formatters.formatQuantity(holding.effectiveQuantity)} net shares"
+                    } else {
+                        "${Formatters.formatQuantity(holding.effectiveQuantity)} · ${holding.assetClass.shortLabel}"
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Projection Rate",
+                    value = "${Formatters.formatAnnualRate(sf.effectiveRateAtHorizon)}/yr",
+                    subtext = sf.modelLabel.ifBlank { holding.rateSource },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MetricTile(
+                    label = "Conservative (${sf.targetYear})",
+                    value = Formatters.formatCompactCurrency(sf.projectedConservativeDisplay, currency, hidden),
+                    subtext = "Lower confidence bound",
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "Optimistic (${sf.targetYear})",
+                    value = Formatters.formatCompactCurrency(sf.projectedOptimisticDisplay, currency, hidden),
+                    subtext = "Upper confidence bound",
+                    subtextColor = extended.positive,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (holding.isUnvestedEquity && holding.vestingEpochDay != null) {
+                val vestStr = LocalDate.ofEpochDay(holding.vestingEpochDay).format(forecastVestDateFmt)
+                SleekCard {
+                    Text(
+                        text = "VESTING SCHEDULE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Vests on $vestStr · Compounds ${Formatters.formatQuantity(holding.effectiveQuantity)} net shares after ${(holding.taxWithholdingPercent * 100).toInt()}% tax withholding.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun ForecastVestingGroupItem(
     group: PortfolioCalculator.ForecastAssetGroup,
     currency: CurrencyCode,
-    hidden: Boolean
+    hidden: Boolean,
+    onOpenAssetDetail: (Long) -> Unit
 ) {
     val extended = LocalMeridianColors.current
     val classColor = extended.colorForClass(group.assetClass)
+    var expanded by rememberSaveable(group.symbol) { mutableStateOf(false) }
+
     val countLabel = if (group.primaryRow != null) {
         "Vested + ${group.vestingRows.size} vesting"
     } else {
@@ -480,11 +884,15 @@ private fun ForecastVestingGroupItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp)
+            .padding(vertical = 8.dp)
     ) {
-        // Group header showing combined ticker totals
+        // Collapsible group header showing combined ticker totals
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -497,11 +905,11 @@ private fun ForecastVestingGroupItem(
                         .clip(CircleShape)
                         .background(classColor)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = group.symbol,
@@ -511,18 +919,15 @@ private fun ForecastVestingGroupItem(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = countLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        Icon(
+                            imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = if (expanded) "Collapse tranches" else "Expand tranches",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                     Text(
-                        text = "Combined · ${String.format(Locale.US, "%.0f", group.totalFutureWeightPercent)}% wt",
+                        text = "$countLabel · ${String.format(Locale.US, "%.0f", group.totalFutureWeightPercent)}% wt",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -562,37 +967,38 @@ private fun ForecastVestingGroupItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Total ${group.symbol}",
+                    text = if (expanded) "Hide lots" else "Show lots",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // Grouped rows: vested holding first (if present), then vesting tranches ordered by vesting date
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
-                .padding(horizontal = 10.dp, vertical = 4.dp)
-        ) {
-            val orderedRows = buildList {
-                group.primaryRow?.let { add(it) }
-                addAll(group.vestingRows)
-            }
-            orderedRows.forEachIndexed { idx, subRow ->
-                ForecastGroupedSubRowItem(
-                    row = subRow,
-                    currency = currency,
-                    hidden = hidden
-                )
-                if (idx < orderedRows.lastIndex) {
-                    HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.45f))
+        // Collapsible grouped rows: vested holding first (if present), then vesting tranches ordered by vesting date
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, start = 12.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                val orderedRows = buildList {
+                    group.primaryRow?.let { add(it) }
+                    addAll(group.vestingRows)
+                }
+                orderedRows.forEachIndexed { idx, subRow ->
+                    ForecastGroupedSubRowItem(
+                        row = subRow,
+                        currency = currency,
+                        hidden = hidden,
+                        onClick = { onOpenAssetDetail(subRow.holdingId) }
+                    )
+                    if (idx < orderedRows.lastIndex) {
+                        HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.45f))
+                    }
                 }
             }
         }
@@ -603,7 +1009,8 @@ private fun ForecastVestingGroupItem(
 private fun ForecastGroupedSubRowItem(
     row: AssetForecastRow,
     currency: CurrencyCode,
-    hidden: Boolean
+    hidden: Boolean,
+    onClick: () -> Unit
 ) {
     val extended = LocalMeridianColors.current
     val gainColor = if (row.projectedGainPercent >= 0.0) extended.positive else extended.negative
@@ -617,7 +1024,9 @@ private fun ForecastGroupedSubRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1.25f)) {
@@ -680,7 +1089,8 @@ private fun ForecastGroupedSubRowItem(
 private fun ForecastAssetRowItem(
     row: AssetForecastRow,
     currency: CurrencyCode,
-    hidden: Boolean
+    hidden: Boolean,
+    onClick: () -> Unit
 ) {
     val extended = LocalMeridianColors.current
     val gainColor = if (row.projectedGainPercent >= 0.0) extended.positive else extended.negative
@@ -695,7 +1105,9 @@ private fun ForecastAssetRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -730,6 +1142,16 @@ private fun ForecastAssetRowItem(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    } else if (row.assetClass == AssetClass.RETIREMENT_401K) {
+                        Text(
+                            text = "401(k)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = classColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(classColor.copy(alpha = 0.16f))
                                 .padding(horizontal = 5.dp, vertical = 1.dp)
                         )
                     }
