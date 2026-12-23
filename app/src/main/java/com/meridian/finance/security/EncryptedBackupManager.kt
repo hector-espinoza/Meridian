@@ -41,7 +41,9 @@ data class BackupHoldingDto(
     val includeInForecast: Boolean? = null,
     val monthlyContributionUsd: Double = 0.0,
     val employerMatchMonthlyUsd: Double = 0.0,
-    val isRoth401k: Boolean = false
+    val isRoth401k: Boolean = false,
+    val apply401kEarlyWithdrawalPenalty: Boolean = false,
+    val earlyWithdrawalPenaltyPercent: Double = 0.10
 )
 
 @Serializable
@@ -154,7 +156,9 @@ object EncryptedBackupManager {
                     includeInForecast = h.includeInForecast,
                     monthlyContributionUsd = if (h.isRetirement401k) h.monthlyContributionUsd.coerceAtLeast(0.0) else 0.0,
                     employerMatchMonthlyUsd = if (h.isRetirement401k) h.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
-                    isRoth401k = h.isRetirement401k && h.isRoth401k
+                    isRoth401k = h.isRetirement401k && h.isRoth401k,
+                    apply401kEarlyWithdrawalPenalty = h.isRetirement401k && h.apply401kEarlyWithdrawalPenalty,
+                    earlyWithdrawalPenaltyPercent = if (h.isRetirement401k) h.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10
                 )
             },
             settings = BackupSettingsDto(
@@ -301,7 +305,9 @@ object EncryptedBackupManager {
                         includeInForecast = resolvedIncludeFc,
                         monthlyContributionUsd = if (is401k) dto.monthlyContributionUsd.coerceAtLeast(0.0) else 0.0,
                         employerMatchMonthlyUsd = if (is401k) dto.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
-                        isRoth401k = is401k && dto.isRoth401k
+                        isRoth401k = is401k && dto.isRoth401k,
+                        apply401kEarlyWithdrawalPenalty = is401k && dto.apply401kEarlyWithdrawalPenalty,
+                        earlyWithdrawalPenaltyPercent = if (is401k) dto.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10
                     )
                 }
 

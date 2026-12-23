@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -36,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -64,6 +62,10 @@ import com.meridian.finance.ui.components.AllocationSegmentedBar
 import com.meridian.finance.ui.components.AnimatedHeroBalance
 import com.meridian.finance.ui.components.CurrencyConversionBar
 import com.meridian.finance.ui.components.MeridianLineChart
+import com.meridian.finance.ui.components.MeridianOutlinedButton
+import com.meridian.finance.ui.components.MeridianPrimaryButton
+import com.meridian.finance.ui.components.MeridianScreenHeader
+import com.meridian.finance.ui.components.MeridianTonalButton
 import com.meridian.finance.ui.components.MetricTile
 import com.meridian.finance.ui.components.PillSelectorRow
 import com.meridian.finance.ui.components.PulsingStatusDot
@@ -123,32 +125,17 @@ fun DashboardScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Minimal top header
+        // Minimal top header (matches ForecastScreen height & actions)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Meridian",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = if (uiState.selectedRange.isEphemeralLive) {
-                            "Live quote · Ephemeral in-memory"
-                        } else {
-                            (if (isVaultEncrypted) "Encrypted SQLCipher vault" else "Daily close database") +
-                                " · ${currency.code}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            MeridianScreenHeader(
+                title = "Meridian",
+                subtitle = if (uiState.selectedRange.isEphemeralLive) {
+                    "Live quote · Ephemeral in-memory"
+                } else {
+                    (if (isVaultEncrypted) "Encrypted SQLCipher vault" else "Daily close database") +
+                        " · ${currency.code}"
+                },
+                actions = {
                     if (isVaultEncrypted) {
                         IconButton(onClick = onLockVaultNow) {
                             Icon(
@@ -167,7 +154,7 @@ fun DashboardScreen(
                     }
                     if (uiState.isRefreshingLive) {
                         Box(
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(48.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(
@@ -186,7 +173,7 @@ fun DashboardScreen(
                         }
                     }
                 }
-            }
+            )
         }
 
         // Live USD -> Target Currency conversion switch & live FX rate
@@ -201,61 +188,67 @@ fun DashboardScreen(
             )
         }
 
-        // First-launch optional sample portfolio banner
-        item {
-            AnimatedVisibility(
-                visible = uiState.holdings.isEmpty() && !prefs.sampleBannerDismissed,
-                enter = fadeIn(),
-                exit = fadeOut()
-            ) {
-                SleekCard {
-                    Text(
-                        text = "Start with a clean slate or explore sample data",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Load a balanced sample portfolio (ETFs, stocks, crypto, cash, and treasuries) to preview historical charts and future forecasts. You can clear it anytime in Profile.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onLoadSample,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Load Sample")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onDismissSample()
-                                onNavigateToProfileAdd()
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Add Asset")
+        // First-launch optional sample portfolio banner (only emitted when visible so spacing matches Forecast)
+        if (uiState.holdings.isEmpty() && !prefs.sampleBannerDismissed) {
+            item {
+                AnimatedVisibility(
+                    visible = true,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    SleekCard {
+                        Text(
+                            text = "Start with a clean slate or explore sample data",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Load a balanced sample portfolio (ETFs, stocks, crypto, cash, and treasuries) to preview historical charts and future forecasts. You can clear it anytime in Profile.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            MeridianPrimaryButton(
+                                onClick = onLoadSample,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Load Sample")
+                            }
+                            MeridianOutlinedButton(
+                                onClick = {
+                                    onDismissSample()
+                                    onNavigateToProfileAdd()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Add Asset")
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Hero Net Worth + Interactive Chart Card
+        // Hero Net Worth + Interactive Chart Card (identical sizing & rhythm to ForecastScreen)
         item {
+            val seriesMin = remember(uiState.chartSeries) { uiState.chartSeries.minOfOrNull { it.value } }
+            val seriesMax = remember(uiState.chartSeries) { uiState.chartSeries.maxOfOrNull { it.value } }
             SleekCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = scrubbedPoint?.label ?: "Total Assets",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (uiState.selectedRange == TimeRange.LIVE) {
                         Row(
@@ -263,17 +256,28 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(extended.positive.copy(alpha = 0.12f))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .background(extended.positive.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             PulsingStatusDot(color = extended.positive, modifier = Modifier.size(6.dp))
                             Text(
                                 text = "LIVE",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = extended.positive
                             )
                         }
+                    } else {
+                        Text(
+                            text = uiState.selectedRange.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = trendColor,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(trendColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        )
                     }
                 }
 
@@ -299,14 +303,35 @@ fun DashboardScreen(
                         text = deltaText,
                         style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
-                        color = trendColor
+                        color = trendColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = scrubbedPoint?.let { "since start" } ?: uiState.selectedRange.label,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = if (seriesMin != null && seriesMax != null && uiState.chartSeries.size >= 2) {
+                        "Range: ${
+                            Formatters.formatCompactCurrency(seriesMin, currency, hidden)
+                        } – ${
+                            Formatters.formatCompactCurrency(seriesMax, currency, hidden)
+                        }"
+                    } else {
+                        "Period: ${uiState.selectedRange.label} · ${currency.code}"
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
 
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -468,9 +493,8 @@ fun DashboardScreen(
                         )
                         if (uiState.holdings.isEmpty()) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = onNavigateToProfileAdd,
-                                shape = RoundedCornerShape(12.dp)
+                            MeridianOutlinedButton(
+                                onClick = onNavigateToProfileAdd
                             ) {
                                 Text("Add in Profile")
                             }
@@ -649,9 +673,8 @@ private fun AssetPerformanceDetailSheetContent(
                 }
             }
 
-            OutlinedButton(
+            MeridianTonalButton(
                 onClick = onEdit,
-                shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(
@@ -674,6 +697,8 @@ private fun AssetPerformanceDetailSheetContent(
                 val heroLabel = scrubbedPoint?.label ?: when {
                     holding.isRealEstate && holding.isMortgaged -> "Net Property Equity"
                     holding.isRealEstate -> "Property Value"
+                    holding.isRetirement401k && holding.effective401kPenaltyPercent > 0.0 ->
+                        "Net 401(k) (-${(holding.effective401kPenaltyPercent * 100.0).toInt()}% Penalty)"
                     holding.isRetirement401k -> if (holding.isRoth401k) "Roth 401(k) Balance" else "401(k) Balance"
                     holding.isUnvestedEquity -> "Net Vesting Value"
                     else -> "Position Value"
@@ -879,6 +904,24 @@ private fun AssetPerformanceDetailSheetContent(
                     modifier = Modifier.weight(1f)
                 )
             }
+            if (holding.effective401kPenaltyPercent > 0.0) {
+                val grossDisplay = holding.gross401kBalanceUsd * detail.fxRateFromUsd
+                val penDisplay = holding.earlyWithdrawalPenaltyUsd * detail.fxRateFromUsd
+                val penPct = (holding.effective401kPenaltyPercent * 100.0).toInt()
+                SleekCard {
+                    Text(
+                        text = "EARLY WITHDRAWAL PENALTY ($penPct%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extended.negative
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Gross ${Formatters.formatWholeCurrency(grossDisplay, currency, hidden)} − ${Formatters.formatWholeCurrency(penDisplay, currency, hidden)} penalty = ${Formatters.formatWholeCurrency(valuation.totalValueDisplay, currency, hidden)} counted in Total Assets.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
         } else {
             val dayColor = if (valuation.dayChangeDisplay >= -0.004) extended.positive else extended.negative
             Row(
@@ -1059,7 +1102,14 @@ private fun AssetBreakdownRow(
                     }
                     holding.isRealEstate && holding.isMortgaged -> "Equity · Mortgaged"
                     holding.isRealEstate -> "Real Estate · Owned"
-                    holding.isRetirement401k -> if (holding.isRoth401k) "Roth 401(k) · Tax-Free" else "Trad 401(k) · Pre-Tax"
+                    holding.isRetirement401k -> {
+                        val baseLabel = if (holding.isRoth401k) "Roth 401(k)" else "Trad 401(k)"
+                        if (holding.effective401kPenaltyPercent > 0.0) {
+                            "$baseLabel · -${(holding.effective401kPenaltyPercent * 100.0).toInt()}% pen."
+                        } else {
+                            if (holding.isRoth401k) "Roth 401(k) · Tax-Free" else "Trad 401(k) · Pre-Tax"
+                        }
+                    }
                     else -> "${Formatters.formatQuantity(holding.quantity)} · ${holding.assetClass.shortLabel}"
                 }
                 Text(

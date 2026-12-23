@@ -14,7 +14,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AssetEntity::class,
         DailyMarketSnapshotEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MeridianDatabase : RoomDatabase() {
@@ -66,6 +66,17 @@ abstract class MeridianDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless schema upgrade from v4 -> v5 adding optional 401(k) early withdrawal penalty
+         * toggle and percentage columns.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE assets ADD COLUMN apply401kEarlyWithdrawalPenalty INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE assets ADD COLUMN earlyWithdrawalPenaltyPercent REAL NOT NULL DEFAULT 0.10")
+            }
+        }
+
         @Volatile
         private var sqlCipherLoaded = false
 
@@ -89,7 +100,7 @@ abstract class MeridianDatabase : RoomDatabase() {
                 context.applicationContext,
                 MeridianDatabase::class.java,
                 DB_NAME
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
             if (passphrase != null) {
                 ensureSqlCipherLoaded()

@@ -234,7 +234,9 @@ data class AssetHolding(
     val includeInForecast: Boolean = true,
     val monthlyContributionUsd: Double = 0.0,
     val employerMatchMonthlyUsd: Double = 0.0,
-    val isRoth401k: Boolean = false
+    val isRoth401k: Boolean = false,
+    val apply401kEarlyWithdrawalPenalty: Boolean = false,
+    val earlyWithdrawalPenaltyPercent: Double = 0.10
 ) {
     val isUnvestedEquity: Boolean
         get() = assetClass == AssetClass.STOCK_ETF && isVesting
@@ -270,13 +272,30 @@ data class AssetHolding(
             0.0
         }
 
-    val retirementBalanceUsd: Double
+    val effective401kPenaltyPercent: Double
+        get() = if (isRetirement401k && apply401kEarlyWithdrawalPenalty) {
+            earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90)
+        } else {
+            0.0
+        }
+
+    val gross401kBalanceUsd: Double
         get() = if (isRetirement401k) {
             val unitPrice = manualUnitPriceUsd.takeIf { it > 0.0 } ?: lastClosePriceUsd.coerceAtLeast(0.0)
             unitPrice * quantity.coerceAtLeast(1.0)
         } else {
             0.0
         }
+
+    /**
+     * Effective 401(k) balance counted toward Total Assets and Forecast (gross balance minus any
+     * configured early withdrawal penalty when enabled).
+     */
+    val retirementBalanceUsd: Double
+        get() = (gross401kBalanceUsd * (1.0 - effective401kPenaltyPercent)).coerceAtLeast(0.0)
+
+    val earlyWithdrawalPenaltyUsd: Double
+        get() = (gross401kBalanceUsd - retirementBalanceUsd).coerceAtLeast(0.0)
 
     val totalMonthly401kContributionUsd: Double
         get() = if (isRetirement401k) {

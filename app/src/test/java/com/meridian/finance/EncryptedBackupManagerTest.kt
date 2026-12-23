@@ -90,7 +90,9 @@ class EncryptedBackupManagerTest {
             includeInForecast = true,
             monthlyContributionUsd = 1_500.0,
             employerMatchMonthlyUsd = 500.0,
-            isRoth401k = true
+            isRoth401k = true,
+            apply401kEarlyWithdrawalPenalty = true,
+            earlyWithdrawalPenaltyPercent = 0.10
         )
     )
 
@@ -162,7 +164,10 @@ class EncryptedBackupManagerTest {
         val ret401k = restored.holdings.first { it.symbol == "ROTH-401K" }
         assertTrue(ret401k.isRetirement401k)
         assertTrue(ret401k.isRoth401k)
-        assertEquals(85_000.0, ret401k.retirementBalanceUsd, 0.01)
+        assertTrue(ret401k.apply401kEarlyWithdrawalPenalty)
+        assertEquals(0.10, ret401k.earlyWithdrawalPenaltyPercent, 0.0001)
+        assertEquals(85_000.0, ret401k.gross401kBalanceUsd, 0.01)
+        assertEquals(76_500.0, ret401k.retirementBalanceUsd, 0.01)
         assertEquals(1_500.0, ret401k.monthlyContributionUsd, 0.01)
         assertEquals(500.0, ret401k.employerMatchMonthlyUsd, 0.01)
         assertTrue(ret401k.includeInDashboard)

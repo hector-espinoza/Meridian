@@ -43,7 +43,9 @@ data class AssetEntity(
     val includeInForecast: Boolean = true,
     val monthlyContributionUsd: Double = 0.0,
     val employerMatchMonthlyUsd: Double = 0.0,
-    val isRoth401k: Boolean = false
+    val isRoth401k: Boolean = false,
+    val apply401kEarlyWithdrawalPenalty: Boolean = false,
+    val earlyWithdrawalPenaltyPercent: Double = 0.10
 ) {
     fun toDomain(): AssetHolding = AssetHolding(
         id = id,
@@ -70,7 +72,9 @@ data class AssetEntity(
         includeInForecast = includeInForecast,
         monthlyContributionUsd = monthlyContributionUsd,
         employerMatchMonthlyUsd = employerMatchMonthlyUsd,
-        isRoth401k = isRoth401k
+        isRoth401k = isRoth401k,
+        apply401kEarlyWithdrawalPenalty = apply401kEarlyWithdrawalPenalty,
+        earlyWithdrawalPenaltyPercent = earlyWithdrawalPenaltyPercent
     )
 
     companion object {
@@ -108,7 +112,9 @@ data class AssetEntity(
                 includeInForecast = holding.includeInForecast,
                 monthlyContributionUsd = if (is401k) holding.monthlyContributionUsd.coerceAtLeast(0.0) else 0.0,
                 employerMatchMonthlyUsd = if (is401k) holding.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
-                isRoth401k = is401k && holding.isRoth401k
+                isRoth401k = is401k && holding.isRoth401k,
+                apply401kEarlyWithdrawalPenalty = is401k && holding.apply401kEarlyWithdrawalPenalty,
+                earlyWithdrawalPenaltyPercent = if (is401k) holding.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10
             )
         }
     }

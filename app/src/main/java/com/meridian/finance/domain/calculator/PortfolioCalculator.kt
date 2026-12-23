@@ -398,28 +398,36 @@ object PortfolioCalculator {
 
     data class Retirement401kProjection(
         val projectedBalance: Double,
+        val grossProjectedBalance: Double = projectedBalance,
+        val penaltyAmount: Double = 0.0,
         val totalEmployeeContributions: Double,
         val totalEmployerMatch: Double,
         val totalInvestmentGrowth: Double
     )
 
     /**
-     * Projects future 401(k) balance with monthly compounding of the existing balance plus recurring
-     * employee payroll contributions and employer match contributions.
+     * Projects future 401(k) balance with monthly compounding of the gross existing balance plus
+     * recurring employee payroll contributions and employer match contributions, deducting any
+     * configured early withdrawal penalty percentage from the projected gross total.
      */
     fun project401kBalance(
         balanceToday: Double,
         annualReturnRate: Double,
         monthlyEmployeeContribution: Double,
         monthlyEmployerMatch: Double,
-        months: Int
+        months: Int,
+        earlyWithdrawalPenaltyPercent: Double = 0.0
     ): Retirement401kProjection {
         val safeBalance = balanceToday.coerceAtLeast(0.0)
         val safeEmp = monthlyEmployeeContribution.coerceAtLeast(0.0)
         val safeMatch = monthlyEmployerMatch.coerceAtLeast(0.0)
+        val safePenalty = earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90)
         if (months <= 0) {
+            val penaltyNow = safeBalance * safePenalty
             return Retirement401kProjection(
-                projectedBalance = safeBalance,
+                projectedBalance = (safeBalance - penaltyNow).coerceAtLeast(0.0),
+                grossProjectedBalance = safeBalance,
+                penaltyAmount = penaltyNow,
                 totalEmployeeContributions = 0.0,
                 totalEmployerMatch = 0.0,
                 totalInvestmentGrowth = 0.0
@@ -431,11 +439,16 @@ object PortfolioCalculator {
         for (m in 1..months) {
             balance = balance * (1.0 + monthlyRate) + monthlyAdded
         }
+        val grossProjected = balance.coerceAtLeast(0.0)
+        val penaltyAmount = grossProjected * safePenalty
+        val netProjected = (grossProjected - penaltyAmount).coerceAtLeast(0.0)
         val totalEmp = safeEmp * months
         val totalMatch = safeMatch * months
-        val growth = (balance - safeBalance - totalEmp - totalMatch)
+        val growth = (grossProjected - safeBalance - totalEmp - totalMatch)
         return Retirement401kProjection(
-            projectedBalance = balance.coerceAtLeast(0.0),
+            projectedBalance = netProjected,
+            grossProjectedBalance = grossProjected,
+            penaltyAmount = penaltyAmount,
             totalEmployeeContributions = totalEmp,
             totalEmployerMatch = totalMatch,
             totalInvestmentGrowth = growth
@@ -447,7 +460,7 @@ object PortfolioCalculator {
             return holding.propertyMarketValueUsd
         }
         if (holding.isRetirement401k) {
-            return holding.retirementBalanceUsd
+            return holding.gross401kBalanceUsd
         }
         if (!holding.assetClass.isMarketTracked) {
             return if (holding.manualUnitPriceUsd > 0.0) holding.manualUnitPriceUsd else 1.0
@@ -636,6 +649,11 @@ object PortfolioCalculator {
                 val symbol = holding.symbol.uppercase(Locale.US)
                 val holdingValUsd = when {
                     holding.isRealEstate -> historicalRealEstateEquityUsd(holding, yearsAgo)
+                    holding.isRetirement401k -> {
+                        val currentNet = holding.retirementBalanceUsd
+                        val discountFactor = (1.0 + holding.projectedAnnualRate).pow(yearsAgo)
+                        if (discountFactor > 0.0) currentNet / discountFactor else currentNet
+                    }
                     holding.assetClass.isMarketTracked -> {
                         val series = lookupMaps[symbol].orEmpty()
                         val priceUsd = findPriceOnOrBefore(series, epochDay)
@@ -1051,11 +1069,12 @@ object PortfolioCalculator {
                 }
                 AssetClass.RETIREMENT_401K -> {
                     val retProj = project401kBalance(
-                        balanceToday = h.retirementBalanceUsd * safeFx,
+                        balanceToday = h.gross401kBalanceUsd * safeFx,
                         annualReturnRate = scenarioRate,
                         monthlyEmployeeContribution = (h.monthlyContributionUsd * safeFx) + contrib,
                         monthlyEmployerMatch = h.employerMatchMonthlyUsd * safeFx,
-                        months = months
+                        months = months,
+                        earlyWithdrawalPenaltyPercent = h.effective401kPenaltyPercent
                     )
                     retProj.projectedBalance
                 }
@@ -1201,11 +1220,16 @@ object PortfolioCalculator {
                 h.isRetirement401k -> {
                     val taxTag = if (h.isRoth401k) "Roth" else "Trad"
                     val monthlyTotalUsd = h.totalMonthly401kContributionUsd
+                    val penSuffix = if (h.effective401kPenaltyPercent > 0.0) {
+                        " · -${(h.effective401kPenaltyPercent * 100.0).toInt()}% pen."
+                    } else {
+                        ""
+                    }
                     if (monthlyTotalUsd > 0.0) {
                         val moStr = String.format(Locale.US, "$%,.0f/mo", monthlyTotalUsd)
-                        "$taxTag $ratePctLabel · +$moStr"
+                        "$taxTag $ratePctLabel · +$moStr$penSuffix"
                     } else {
-                        "$taxTag 401(k) · $ratePctLabel"
+                        "$taxTag 401(k) · $ratePctLabel$penSuffix"
                     }
                 }
                 h.assetClass == AssetClass.CRYPTO && cryptoHalvingConfig.enabled -> {
@@ -1356,11 +1380,12 @@ object PortfolioCalculator {
         }
         val retProj = if (holding.isRetirement401k) {
             project401kBalance(
-                balanceToday = holding.retirementBalanceUsd * safeFx,
+                balanceToday = holding.gross401kBalanceUsd * safeFx,
                 annualReturnRate = holding.projectedAnnualRate,
                 monthlyEmployeeContribution = holding.monthlyContributionUsd * safeFx,
                 monthlyEmployerMatch = holding.employerMatchMonthlyUsd * safeFx,
-                months = totalMonths
+                months = totalMonths,
+                earlyWithdrawalPenaltyPercent = holding.effective401kPenaltyPercent
             )
         } else {
             null
