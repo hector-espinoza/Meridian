@@ -6,6 +6,7 @@ import androidx.room.PrimaryKey
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.DailyCloseRecord
+import com.meridian.finance.domain.model.DailyFxRecord
 import com.meridian.finance.domain.model.PropertyCountry
 
 /**
@@ -45,7 +46,8 @@ data class AssetEntity(
     val employerMatchMonthlyUsd: Double = 0.0,
     val isRoth401k: Boolean = false,
     val apply401kEarlyWithdrawalPenalty: Boolean = false,
-    val earlyWithdrawalPenaltyPercent: Double = 0.10
+    val earlyWithdrawalPenaltyPercent: Double = 0.10,
+    val averageCostUsd: Double = 0.0
 ) {
     fun toDomain(): AssetHolding = AssetHolding(
         id = id,
@@ -74,7 +76,8 @@ data class AssetEntity(
         employerMatchMonthlyUsd = employerMatchMonthlyUsd,
         isRoth401k = isRoth401k,
         apply401kEarlyWithdrawalPenalty = apply401kEarlyWithdrawalPenalty,
-        earlyWithdrawalPenaltyPercent = earlyWithdrawalPenaltyPercent
+        earlyWithdrawalPenaltyPercent = earlyWithdrawalPenaltyPercent,
+        averageCostUsd = averageCostUsd
     )
 
     companion object {
@@ -114,7 +117,8 @@ data class AssetEntity(
                 employerMatchMonthlyUsd = if (is401k) holding.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
                 isRoth401k = is401k && holding.isRoth401k,
                 apply401kEarlyWithdrawalPenalty = is401k && holding.apply401kEarlyWithdrawalPenalty,
-                earlyWithdrawalPenaltyPercent = if (is401k) holding.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10
+                earlyWithdrawalPenaltyPercent = if (is401k) holding.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10,
+                averageCostUsd = holding.averageCostUsd.coerceAtLeast(0.0)
             )
         }
     }
@@ -137,5 +141,25 @@ data class DailyMarketSnapshotEntity(
         symbol = symbol,
         epochDay = epochDay,
         closePriceUsd = closePriceUsd
+    )
+}
+
+/**
+ * Stores closed-market daily USD -> target currency exchange rates for accurate historical
+ * multi-currency charting across 1Y/5Y/MAX ranges.
+ */
+@Entity(
+    tableName = "daily_fx_snapshots",
+    primaryKeys = ["currencyCode", "epochDay"]
+)
+data class DailyFxSnapshotEntity(
+    val currencyCode: String,
+    val epochDay: Long,
+    val rateFromUsd: Double
+) {
+    fun toDomain(): DailyFxRecord = DailyFxRecord(
+        currencyCode = currencyCode,
+        epochDay = epochDay,
+        rateFromUsd = rateFromUsd
     )
 }

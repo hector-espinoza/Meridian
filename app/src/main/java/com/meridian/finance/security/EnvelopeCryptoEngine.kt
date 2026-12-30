@@ -186,15 +186,15 @@ object EnvelopeCryptoEngine {
         toSqlCipherPassphrase(dek).toByteArray(StandardCharsets.US_ASCII)
 
     /**
-     * Computes progressive anti-brute-force lockout duration in seconds after repeated wrong PINs.
+     * Computes persistent progressive anti-brute-force cooldown duration in seconds after repeated
+     * wrong PINs (5–6 -> 30s, 7–8 -> 5m, 9+ -> 15m). Never wipes user data.
      */
     fun computeLockoutSeconds(failedAttempts: Int): Long {
         return when {
             failedAttempts < 5 -> 0L
-            failedAttempts == 5 -> 30L
-            failedAttempts == 6 -> 60L
-            failedAttempts == 7 -> 120L
-            else -> 300L
+            failedAttempts <= 6 -> 30L
+            failedAttempts <= 8 -> 300L
+            else -> 900L
         }
     }
 

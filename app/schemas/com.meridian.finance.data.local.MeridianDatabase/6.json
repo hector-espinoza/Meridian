@@ -1,0 +1,265 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 6,
+    "identityHash": "6277e6d7d24fee0e9071e09e3f40ae8f",
+    "entities": [
+      {
+        "tableName": "assets",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `symbol` TEXT NOT NULL, `name` TEXT NOT NULL, `assetClassName` TEXT NOT NULL, `quantity` REAL NOT NULL, `projectedAnnualRate` REAL NOT NULL, `rateSource` TEXT NOT NULL, `manualUnitPriceUsd` REAL NOT NULL, `lastClosePriceUsd` REAL NOT NULL, `lastCloseEpochDay` INTEGER NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, `isVesting` INTEGER NOT NULL, `vestingEpochDay` INTEGER, `taxWithholdingPercent` REAL NOT NULL, `propertyCountry` TEXT NOT NULL, `propertyAddress` TEXT NOT NULL, `isMortgaged` INTEGER NOT NULL, `mortgageBalanceUsd` REAL NOT NULL, `mortgageMonthlyPaymentUsd` REAL NOT NULL, `mortgageAnnualInterestRate` REAL NOT NULL, `includeInDashboard` INTEGER NOT NULL, `includeInForecast` INTEGER NOT NULL, `monthlyContributionUsd` REAL NOT NULL, `employerMatchMonthlyUsd` REAL NOT NULL, `isRoth401k` INTEGER NOT NULL, `apply401kEarlyWithdrawalPenalty` INTEGER NOT NULL, `earlyWithdrawalPenaltyPercent` REAL NOT NULL, `averageCostUsd` REAL NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "assetClassName",
+            "columnName": "assetClassName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "projectedAnnualRate",
+            "columnName": "projectedAnnualRate",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rateSource",
+            "columnName": "rateSource",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "manualUnitPriceUsd",
+            "columnName": "manualUnitPriceUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastClosePriceUsd",
+            "columnName": "lastClosePriceUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastCloseEpochDay",
+            "columnName": "lastCloseEpochDay",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isVesting",
+            "columnName": "isVesting",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "vestingEpochDay",
+            "columnName": "vestingEpochDay",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "taxWithholdingPercent",
+            "columnName": "taxWithholdingPercent",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "propertyCountry",
+            "columnName": "propertyCountry",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "propertyAddress",
+            "columnName": "propertyAddress",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isMortgaged",
+            "columnName": "isMortgaged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mortgageBalanceUsd",
+            "columnName": "mortgageBalanceUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mortgageMonthlyPaymentUsd",
+            "columnName": "mortgageMonthlyPaymentUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mortgageAnnualInterestRate",
+            "columnName": "mortgageAnnualInterestRate",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "includeInDashboard",
+            "columnName": "includeInDashboard",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "includeInForecast",
+            "columnName": "includeInForecast",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "monthlyContributionUsd",
+            "columnName": "monthlyContributionUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "employerMatchMonthlyUsd",
+            "columnName": "employerMatchMonthlyUsd",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isRoth401k",
+            "columnName": "isRoth401k",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "apply401kEarlyWithdrawalPenalty",
+            "columnName": "apply401kEarlyWithdrawalPenalty",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "earlyWithdrawalPenaltyPercent",
+            "columnName": "earlyWithdrawalPenaltyPercent",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "averageCostUsd",
+            "columnName": "averageCostUsd",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_assets_symbol",
+            "unique": false,
+            "columnNames": [
+              "symbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_assets_symbol` ON `${TABLE_NAME}` (`symbol`)"
+          }
+        ]
+      },
+      {
+        "tableName": "daily_market_snapshots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`symbol` TEXT NOT NULL, `epochDay` INTEGER NOT NULL, `closePriceUsd` REAL NOT NULL, PRIMARY KEY(`symbol`, `epochDay`))",
+        "fields": [
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "epochDay",
+            "columnName": "epochDay",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "closePriceUsd",
+            "columnName": "closePriceUsd",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "symbol",
+            "epochDay"
+          ]
+        }
+      },
+      {
+        "tableName": "daily_fx_snapshots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`currencyCode` TEXT NOT NULL, `epochDay` INTEGER NOT NULL, `rateFromUsd` REAL NOT NULL, PRIMARY KEY(`currencyCode`, `epochDay`))",
+        "fields": [
+          {
+            "fieldPath": "currencyCode",
+            "columnName": "currencyCode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "epochDay",
+            "columnName": "epochDay",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rateFromUsd",
+            "columnName": "rateFromUsd",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "currencyCode",
+            "epochDay"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6277e6d7d24fee0e9071e09e3f40ae8f')"
+    ]
+  }
+}

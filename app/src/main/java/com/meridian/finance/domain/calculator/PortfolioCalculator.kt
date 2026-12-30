@@ -8,12 +8,14 @@ import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.ClassAllocation
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.DailyCloseRecord
+import com.meridian.finance.domain.model.DailyFxRecord
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.ForecastSummary
 import com.meridian.finance.domain.model.IntradayPoint
 import com.meridian.finance.domain.model.LiveQuote
 import com.meridian.finance.domain.model.PortfolioStats
 import com.meridian.finance.domain.model.TimeRange
+import com.meridian.finance.domain.model.UpcomingVestEvent
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -24,6 +26,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
@@ -482,11 +485,32 @@ object PortfolioCalculator {
         }
     }
 
+    /**
+     * Computes weighted-average unit cost basis when purchasing additional units (`+ Buy / Add`).
+     */
+    fun computeWeightedAverageCost(
+        oldQuantity: Double,
+        oldAverageCostUsd: Double,
+        buyQuantity: Double,
+        buyPriceUsd: Double
+    ): Double {
+        val safeOldQty = oldQuantity.coerceAtLeast(0.0)
+        val safeBuyQty = buyQuantity.coerceAtLeast(0.0)
+        val totalQty = safeOldQty + safeBuyQty
+        if (totalQty <= 0.0) return 0.0
+        if (safeBuyQty <= 0.0) return oldAverageCostUsd.coerceAtLeast(0.0)
+        if (oldAverageCostUsd <= 0.0 || safeOldQty <= 0.0) return buyPriceUsd.coerceAtLeast(0.0)
+        return ((safeOldQty * oldAverageCostUsd) + (safeBuyQty * buyPriceUsd.coerceAtLeast(0.0))) / totalQty
+    }
+
     fun buildValuations(
         holdings: List<AssetHolding>,
         liveQuotes: Map<String, LiveQuote>,
         fxRateFromUsd: Double,
-        filterForDashboard: Boolean = true
+        filterForDashboard: Boolean = true,
+        eodHistoryBySymbol: Map<String, List<DailyCloseRecord>> = emptyMap(),
+        range: TimeRange = TimeRange.D1,
+        now: Instant = Instant.now()
     ): List<AssetValuation> {
         val activeHoldings = if (filterForDashboard) {
             holdings.filter { it.includeInDashboard }
@@ -495,6 +519,19 @@ object PortfolioCalculator {
         }
         if (activeHoldings.isEmpty()) return emptyList()
         val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
+        val today = ZonedDateTime.ofInstant(now, MARKET_ZONE).toLocalDate()
+        val rangeStartEpochDay = resolveRangeStartEpochDay(range, today, eodHistoryBySymbol)
+
+        data class RawValuation(
+            val holding: AssetHolding,
+            val unitUsd: Double,
+            val totalUsd: Double,
+            val dayChangeUsd: Double,
+            val dayChangePct: Double,
+            val periodChangeUsd: Double,
+            val periodChangePct: Double,
+            val isLive: Boolean
+        )
 
         val rawItems = activeHoldings.map { holding ->
             val key = holding.symbol.uppercase(Locale.US)
@@ -502,57 +539,119 @@ object PortfolioCalculator {
             val unitUsd = currentUnitPriceUsd(holding, liveQuotes)
             val effectiveQty = holding.effectiveQuantity
             val totalUsd = currentTotalValueUsd(holding, liveQuotes)
-            val dayChangeUsd = when {
-                live != null -> live.dayChangeUsd * effectiveQty
-                holding.isRealEstate -> {
-                    val dailyApprec = holding.propertyMarketValueUsd * (holding.projectedAnnualRate / 365.0)
-                    val dailyPrincipal = if (holding.isMortgaged && holding.effectiveMortgageBalanceUsd > 0.0) {
-                        val payment = if (holding.mortgageMonthlyPaymentUsd > 0.0) {
-                            holding.mortgageMonthlyPaymentUsd
-                        } else {
-                            estimateStandardMonthlyPayment(
-                                holding.effectiveMortgageBalanceUsd,
-                                holding.mortgageAnnualInterestRate
-                            )
-                        }
-                        val monthlyInterest = holding.effectiveMortgageBalanceUsd *
-                            (holding.mortgageAnnualInterestRate.coerceIn(0.0, 0.35) / 12.0)
-                        ((payment - monthlyInterest).coerceAtLeast(0.0)) / 30.0
-                    } else {
-                        0.0
-                    }
-                    dailyApprec + dailyPrincipal
-                }
-                !holding.assetClass.isMarketTracked -> totalUsd * (holding.projectedAnnualRate / 365.0)
-                else -> 0.0
+
+            // Today's Change strictly reflects real market-tracked daily moves (non-market assets stay
+            // flat on 1D/Live so Dashboard Today's Change aligns cleanly with the 1D chart).
+            val dayChangeUsd = if (live != null) live.dayChangeUsd * effectiveQty else 0.0
+            val dayChangePct = live?.dayChangePercent ?: 0.0
+
+            val (periodChangeUsd, periodChangePct) = if (range.isEphemeralLive) {
+                dayChangeUsd to dayChangePct
+            } else {
+                val startValUsd = estimateHoldingValueAtEpochDay(
+                    holding = holding,
+                    epochDay = rangeStartEpochDay,
+                    today = today,
+                    eodRecords = eodHistoryBySymbol[key].orEmpty(),
+                    liveQuotes = liveQuotes
+                )
+                val delta = totalUsd - startValUsd
+                val pct = if (startValUsd > 0.0) (delta / startValUsd) * 100.0 else 0.0
+                delta to pct
             }
-            val dayChangePct = when {
-                live != null -> live.dayChangePercent
-                holding.isRealEstate -> if (totalUsd > 0.0) (dayChangeUsd / totalUsd) * 100.0 else 0.0
-                !holding.assetClass.isMarketTracked -> (holding.projectedAnnualRate / 365.0) * 100.0
-                else -> 0.0
-            }
-            Triple(holding, Triple(unitUsd, totalUsd, dayChangeUsd), Pair(dayChangePct, live != null))
+
+            RawValuation(
+                holding = holding,
+                unitUsd = unitUsd,
+                totalUsd = totalUsd,
+                dayChangeUsd = dayChangeUsd,
+                dayChangePct = dayChangePct,
+                periodChangeUsd = periodChangeUsd,
+                periodChangePct = periodChangePct,
+                isLive = live != null
+            )
         }
 
-        val grandTotalUsd = rawItems.sumOf { it.second.second }.coerceAtLeast(0.0)
+        val grandTotalUsd = rawItems.sumOf { it.totalUsd }.coerceAtLeast(0.0)
 
-        return rawItems.map { (holding, amounts, meta) ->
-            val (unitUsd, totalUsd, dayChangeUsd) = amounts
-            val (dayChangePct, isLive) = meta
-            val weight = if (grandTotalUsd > 0.0) (totalUsd / grandTotalUsd) * 100.0 else 0.0
+        return rawItems.map { item ->
+            val weight = if (grandTotalUsd > 0.0) (item.totalUsd / grandTotalUsd) * 100.0 else 0.0
+            val totalDisplay = item.totalUsd * safeFx
+            val costBasisDisplay = item.holding.totalCostBasisUsd * safeFx
+            val unrealizedGainDisplay = if (costBasisDisplay > 0.0) totalDisplay - costBasisDisplay else 0.0
+            val unrealizedGainPct = if (costBasisDisplay > 0.0) {
+                ((totalDisplay - costBasisDisplay) / costBasisDisplay) * 100.0
+            } else {
+                null
+            }
             AssetValuation(
-                holding = holding,
-                unitPriceDisplay = unitUsd * safeFx,
-                totalValueDisplay = totalUsd * safeFx,
-                totalValueUsd = totalUsd,
-                dayChangePercent = dayChangePct,
-                dayChangeDisplay = dayChangeUsd * safeFx,
+                holding = item.holding,
+                unitPriceDisplay = item.unitUsd * safeFx,
+                totalValueDisplay = totalDisplay,
+                totalValueUsd = item.totalUsd,
+                dayChangePercent = item.dayChangePct,
+                dayChangeDisplay = item.dayChangeUsd * safeFx,
                 weightPercent = weight,
-                isLiveQuoted = isLive,
-                effectiveQuantity = holding.effectiveQuantity
+                isLiveQuoted = item.isLive,
+                effectiveQuantity = item.holding.effectiveQuantity,
+                periodChangePercent = item.periodChangePct,
+                periodChangeDisplay = item.periodChangeUsd * safeFx,
+                costBasisDisplay = costBasisDisplay,
+                unrealizedGainDisplay = unrealizedGainDisplay,
+                unrealizedGainPercent = unrealizedGainPct
             )
         }.sortedByDescending { it.totalValueUsd }
+    }
+
+    private fun resolveRangeStartEpochDay(
+        range: TimeRange,
+        today: LocalDate,
+        eodHistoryBySymbol: Map<String, List<DailyCloseRecord>>
+    ): Long {
+        return when (range) {
+            TimeRange.D5 -> today.minusDays(7).toEpochDay()
+            TimeRange.M1 -> today.minusMonths(1).toEpochDay()
+            TimeRange.M3 -> today.minusMonths(3).toEpochDay()
+            TimeRange.M6 -> today.minusMonths(6).toEpochDay()
+            TimeRange.YTD -> LocalDate.of(today.year, 1, 1).toEpochDay()
+            TimeRange.Y1 -> today.minusYears(1).toEpochDay()
+            TimeRange.Y5 -> today.minusYears(5).toEpochDay()
+            TimeRange.MAX -> eodHistoryBySymbol.values.flatten().minOfOrNull { it.epochDay }
+                ?: today.minusYears(5).toEpochDay()
+            TimeRange.LIVE, TimeRange.D1 -> today.minusDays(1).toEpochDay()
+        }
+    }
+
+    private fun estimateHoldingValueAtEpochDay(
+        holding: AssetHolding,
+        epochDay: Long,
+        today: LocalDate,
+        eodRecords: List<DailyCloseRecord>,
+        liveQuotes: Map<String, LiveQuote>
+    ): Double {
+        val yearsAgo = ((today.toEpochDay() - epochDay).coerceAtLeast(0L)) / 365.25
+        return when {
+            holding.isRealEstate -> historicalRealEstateEquityUsd(holding, yearsAgo)
+            holding.isRetirement401k -> {
+                val currentNet = holding.retirementBalanceUsd
+                val discountFactor = (1.0 + holding.projectedAnnualRate).pow(yearsAgo)
+                if (discountFactor > 0.0) currentNet / discountFactor else currentNet
+            }
+            holding.assetClass.isMarketTracked -> {
+                val sorted = eodRecords.sortedBy { it.epochDay }
+                val startPrice = findPriceOnOrBefore(sorted, epochDay)
+                    ?: sorted.firstOrNull { it.epochDay >= epochDay }?.closePriceUsd
+                    ?: sorted.firstOrNull()?.closePriceUsd
+                    ?: currentUnitPriceUsd(holding, liveQuotes)
+                startPrice * holding.effectiveQuantity
+            }
+            else -> {
+                val currentUnit = currentUnitPriceUsd(holding, liveQuotes)
+                val discountFactor = (1.0 + holding.projectedAnnualRate).pow(yearsAgo)
+                val pastUnit = if (discountFactor > 0.0) currentUnit / discountFactor else currentUnit
+                pastUnit * holding.effectiveQuantity
+            }
+        }
     }
 
     /**
@@ -567,7 +666,8 @@ object PortfolioCalculator {
         intradayBySymbol: Map<String, List<IntradayPoint>>,
         range: TimeRange,
         fxRateFromUsd: Double,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        fxHistory: List<DailyFxRecord> = emptyList()
     ): List<ChartPoint> {
         val symbolKey = holding.symbol.uppercase(Locale.US)
         val filteredEod = eodHistoryBySymbol[symbolKey]?.let { mapOf(symbolKey to it) } ?: emptyMap()
@@ -580,7 +680,8 @@ object PortfolioCalculator {
             range = range,
             fxRateFromUsd = fxRateFromUsd,
             now = now,
-            filterForDashboard = false
+            filterForDashboard = false,
+            fxHistory = fxHistory
         )
     }
 
@@ -592,7 +693,8 @@ object PortfolioCalculator {
         range: TimeRange,
         fxRateFromUsd: Double,
         now: Instant = Instant.now(),
-        filterForDashboard: Boolean = true
+        filterForDashboard: Boolean = true,
+        fxHistory: List<DailyFxRecord> = emptyList()
     ): List<ChartPoint> {
         val activeHoldings = if (filterForDashboard) {
             holdings.filter { it.includeInDashboard }
@@ -607,23 +709,15 @@ object PortfolioCalculator {
         }
 
         val today = ZonedDateTime.ofInstant(now, MARKET_ZONE).toLocalDate()
-        val allHistoryDays = eodHistoryBySymbol.values
+        val holdingSymbols = activeHoldings.map { it.symbol.uppercase(Locale.US) }.toSet()
+        val relevantEod = eodHistoryBySymbol.filterKeys { it in holdingSymbols }
+        val allHistoryDays = relevantEod.values
             .flatten()
             .map { it.epochDay }
             .distinct()
             .sorted()
 
-        val startEpochDay = when (range) {
-            TimeRange.D5 -> today.minusDays(7).toEpochDay()
-            TimeRange.M1 -> today.minusMonths(1).toEpochDay()
-            TimeRange.M3 -> today.minusMonths(3).toEpochDay()
-            TimeRange.M6 -> today.minusMonths(6).toEpochDay()
-            TimeRange.YTD -> LocalDate.of(today.year, 1, 1).toEpochDay()
-            TimeRange.Y1 -> today.minusYears(1).toEpochDay()
-            TimeRange.Y5 -> today.minusYears(5).toEpochDay()
-            TimeRange.MAX -> allHistoryDays.firstOrNull() ?: today.minusYears(5).toEpochDay()
-            TimeRange.LIVE, TimeRange.D1 -> today.minusDays(1).toEpochDay()
-        }
+        val startEpochDay = resolveRangeStartEpochDay(range, today, relevantEod)
 
         val targetDays: List<Long> = if (allHistoryDays.any { it >= startEpochDay }) {
             allHistoryDays.filter { it >= startEpochDay }
@@ -636,9 +730,10 @@ object PortfolioCalculator {
                 .toList()
         }
 
-        val lookupMaps: Map<String, List<DailyCloseRecord>> = eodHistoryBySymbol.mapValues { (_, list) ->
+        val lookupMaps: Map<String, List<DailyCloseRecord>> = relevantEod.mapValues { (_, list) ->
             list.sortedBy { it.epochDay }
         }
+        val sortedFx = fxHistory.sortedBy { it.epochDay }
 
         val rawPoints = targetDays.map { epochDay ->
             val date = LocalDate.ofEpochDay(epochDay)
@@ -671,6 +766,12 @@ object PortfolioCalculator {
                 totalUsd += holdingValUsd
             }
 
+            val dayFx = if (sortedFx.isNotEmpty()) {
+                findFxOnOrBefore(sortedFx, epochDay) ?: sortedFx.firstOrNull()?.rateFromUsd ?: safeFx
+            } else {
+                safeFx
+            }
+
             val label = when (range) {
                 TimeRange.D5, TimeRange.M1, TimeRange.M3, TimeRange.M6, TimeRange.YTD ->
                     date.format(shortDateFormatter)
@@ -681,7 +782,7 @@ object PortfolioCalculator {
             val epochMs = date.atTime(16, 0).atZone(MARKET_ZONE).toInstant().toEpochMilli()
             ChartPoint(
                 timestampEpochMs = epochMs,
-                value = totalUsd * safeFx,
+                value = totalUsd * dayFx,
                 label = label
             )
         }.toMutableList()
@@ -700,6 +801,59 @@ object PortfolioCalculator {
         }
 
         return downsample(rawPoints, maxPoints = 90)
+    }
+
+    /**
+     * Builds a normalized benchmark overlay series (e.g. S&P 500 `^GSPC`) indexed to start at the
+     * exact same starting value as [portfolioSeries], enabling direct visual comparison on the chart.
+     * Returns the aligned benchmark points and the benchmark's percentage return over the window.
+     */
+    fun buildBenchmarkOverlaySeries(
+        portfolioSeries: List<ChartPoint>,
+        benchmarkRecords: List<DailyCloseRecord>,
+        range: TimeRange,
+        fxRateFromUsd: Double,
+        fxHistory: List<DailyFxRecord> = emptyList()
+    ): Pair<List<ChartPoint>, Double?> {
+        if (range.isEphemeralLive || portfolioSeries.size < 2 || benchmarkRecords.isEmpty()) {
+            return emptyList<ChartPoint>() to null
+        }
+        val basePortfolioValue = portfolioSeries.first().value
+        if (basePortfolioValue <= 0.0) return emptyList<ChartPoint>() to null
+
+        val sortedBench = benchmarkRecords.sortedBy { it.epochDay }
+        val sortedFx = fxHistory.sortedBy { it.epochDay }
+        val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
+
+        val rawBenchValues = portfolioSeries.map { pt ->
+            val epochDay = ZonedDateTime.ofInstant(Instant.ofEpochMilli(pt.timestampEpochMs), MARKET_ZONE)
+                .toLocalDate()
+                .toEpochDay()
+            val benchUsd = findPriceOnOrBefore(sortedBench, epochDay)
+                ?: sortedBench.firstOrNull { it.epochDay >= epochDay }?.closePriceUsd
+                ?: sortedBench.last().closePriceUsd
+            val fx = if (pt.label == "Now" || sortedFx.isEmpty()) {
+                safeFx
+            } else {
+                findFxOnOrBefore(sortedFx, epochDay) ?: sortedFx.firstOrNull()?.rateFromUsd ?: safeFx
+            }
+            benchUsd * fx
+        }
+
+        val startBench = rawBenchValues.firstOrNull()?.takeIf { it > 0.0 }
+            ?: return emptyList<ChartPoint>() to null
+        val endBench = rawBenchValues.lastOrNull() ?: startBench
+        val benchReturnPct = ((endBench - startBench) / startBench) * 100.0
+
+        val normalizedPoints = portfolioSeries.mapIndexed { idx, pt ->
+            val scaled = basePortfolioValue * (rawBenchValues[idx] / startBench)
+            ChartPoint(
+                timestampEpochMs = pt.timestampEpochMs,
+                value = scaled,
+                label = pt.label
+            )
+        }
+        return normalizedPoints to benchReturnPct
     }
 
     private fun buildIntradaySeries(
@@ -735,7 +889,40 @@ object PortfolioCalculator {
         val startTs = timestamps.first()
         val endTs = timestamps.last().coerceAtLeast(startTs + 1L)
 
-        val points = timestamps.map { ts ->
+        val points = mutableListOf<ChartPoint>()
+
+        // Anchor 1D to previous market close so overnight opening gaps match Today's Change cleanly
+        if (range == TimeRange.D1 && allTimestamps.size >= 2) {
+            val hasAnyPrevClose = holdings.any {
+                it.assetClass.isMarketTracked &&
+                    (liveQuotes[it.symbol.uppercase(Locale.US)]?.previousCloseUsd ?: 0.0) > 0.0
+            }
+            if (hasAnyPrevClose) {
+                var prevCloseTotalUsd = 0.0
+                for (holding in holdings) {
+                    val symbol = holding.symbol.uppercase(Locale.US)
+                    prevCloseTotalUsd += when {
+                        holding.isRealEstate -> holding.currentEquityUsd
+                        holding.isRetirement401k -> holding.retirementBalanceUsd
+                        holding.assetClass.isMarketTracked -> {
+                            val prev = liveQuotes[symbol]?.previousCloseUsd?.takeIf { it > 0.0 }
+                                ?: currentUnitPriceUsd(holding, liveQuotes)
+                            prev * holding.effectiveQuantity
+                        }
+                        else -> currentUnitPriceUsd(holding, liveQuotes) * holding.effectiveQuantity
+                    }
+                }
+                points.add(
+                    ChartPoint(
+                        timestampEpochMs = startTs - 300_000L,
+                        value = prevCloseTotalUsd * fxRateFromUsd,
+                        label = "Prev Close"
+                    )
+                )
+            }
+        }
+
+        timestamps.forEach { ts ->
             val progress = ((ts - startTs).toDouble() / (endTs - startTs).toDouble()).coerceIn(0.0, 1.0)
             var totalUsd = 0.0
 
@@ -763,10 +950,12 @@ object PortfolioCalculator {
             }
 
             val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(ts), MARKET_ZONE)
-            ChartPoint(
-                timestampEpochMs = ts,
-                value = totalUsd * fxRateFromUsd,
-                label = zdt.format(timeFormatter)
+            points.add(
+                ChartPoint(
+                    timestampEpochMs = ts,
+                    value = totalUsd * fxRateFromUsd,
+                    label = zdt.format(timeFormatter)
+                )
             )
         }
 
@@ -776,7 +965,14 @@ object PortfolioCalculator {
     fun buildPortfolioStats(
         valuations: List<AssetValuation>,
         chartSeries: List<ChartPoint>,
-        excludedDashboardCount: Int = 0
+        excludedDashboardCount: Int = 0,
+        allHoldings: List<AssetHolding> = emptyList(),
+        liveQuotes: Map<String, LiveQuote> = emptyMap(),
+        fxRateFromUsd: Double = 1.0,
+        targetAllocationEnabled: Boolean = false,
+        targetAllocations: Map<AssetClass, Double> = emptyMap(),
+        benchmarkReturnPercent: Double? = null,
+        today: LocalDate = LocalDate.now(MARKET_ZONE)
     ): PortfolioStats {
         val total = valuations.sumOf { it.totalValueDisplay }
         val firstVal = chartSeries.firstOrNull()?.value ?: total
@@ -796,18 +992,63 @@ object PortfolioCalculator {
 
         val marketValuations = valuations.filter { it.holding.assetClass.isMarketTracked }
             .ifEmpty { valuations }
-        val top = marketValuations.maxByOrNull { it.dayChangePercent }
-        val laggard = marketValuations.minByOrNull { it.dayChangePercent }
+        val topPerformer = marketValuations.maxByOrNull { it.periodChangePercent }
+        val topMover = marketValuations.maxByOrNull { abs(it.periodChangePercent) }
+        val laggard = marketValuations.minByOrNull { it.periodChangePercent }
 
         val allocations = AssetClass.entries.mapNotNull { assetClass ->
             val sum = valuations.filter { it.holding.assetClass == assetClass }
                 .sumOf { it.totalValueDisplay }
-            if (sum <= 0.0) null else ClassAllocation(
-                assetClass = assetClass,
-                valueDisplay = sum,
-                weightPercent = if (total > 0.0) (sum / total) * 100.0 else 0.0
-            )
+            val actualWeight = if (total > 0.0) (sum / total) * 100.0 else 0.0
+            val targetWeight = if (targetAllocationEnabled) targetAllocations[assetClass] else null
+            if (sum <= 0.0 && (targetWeight == null || targetWeight <= 0.0)) {
+                null
+            } else {
+                ClassAllocation(
+                    assetClass = assetClass,
+                    valueDisplay = sum,
+                    weightPercent = actualWeight,
+                    targetWeightPercent = targetWeight,
+                    driftPercent = targetWeight?.let { actualWeight - it }
+                )
+            }
         }.sortedByDescending { it.valueDisplay }
+
+        val costBasisItems = valuations.filter { it.costBasisDisplay > 0.0 }
+        val totalCostBasisDisplay = costBasisItems.sumOf { it.costBasisDisplay }
+        val totalUnrealizedGainDisplay = costBasisItems.sumOf { it.unrealizedGainDisplay }
+        val totalUnrealizedGainPct = if (totalCostBasisDisplay > 0.0) {
+            (totalUnrealizedGainDisplay / totalCostBasisDisplay) * 100.0
+        } else {
+            null
+        }
+
+        val estimatedAnnualPassiveIncomeDisplay = valuations
+            .filter {
+                it.holding.assetClass == AssetClass.CASH_HYSA ||
+                    it.holding.assetClass == AssetClass.BOND_CUSTOM
+            }
+            .sumOf { it.totalValueDisplay * it.holding.projectedAnnualRate.coerceAtLeast(0.0) }
+
+        val safeFx = if (fxRateFromUsd > 0.0) fxRateFromUsd else 1.0
+        val sourceHoldingsForVest = allHoldings.ifEmpty { valuations.map { it.holding } }
+        val todayEpoch = today.toEpochDay()
+        val upcomingVests = sourceHoldingsForVest
+            .filter { it.isUnvestedEquity && it.vestingEpochDay != null && it.vestingEpochDay > todayEpoch }
+            .sortedBy { it.vestingEpochDay }
+            .map { h ->
+                val unitUsd = currentUnitPriceUsd(h, liveQuotes)
+                val netShares = h.effectiveQuantity
+                UpcomingVestEvent(
+                    holdingId = h.id,
+                    symbol = h.symbol,
+                    name = h.name,
+                    vestingEpochDay = h.vestingEpochDay!!,
+                    netShares = netShares,
+                    estimatedValueDisplay = unitUsd * netShares * safeFx,
+                    taxWithholdingPercent = h.taxWithholdingPercent
+                )
+            }
 
         return PortfolioStats(
             totalValueDisplay = total,
@@ -816,11 +1057,18 @@ object PortfolioCalculator {
             dailyChangeDisplay = dailyChange,
             dailyChangePercent = dailyChangePct,
             weightedExpectedCagr = weightedCagr,
-            topPerformer = top,
+            topPerformer = topPerformer,
             laggard = laggard,
             allocations = allocations,
             holdingCount = valuations.size,
-            excludedDashboardCount = excludedDashboardCount
+            excludedDashboardCount = excludedDashboardCount,
+            topMover = topMover,
+            totalCostBasisDisplay = totalCostBasisDisplay,
+            totalUnrealizedGainDisplay = totalUnrealizedGainDisplay,
+            totalUnrealizedGainPercent = totalUnrealizedGainPct,
+            estimatedAnnualPassiveIncomeDisplay = estimatedAnnualPassiveIncomeDisplay,
+            upcomingVests = upcomingVests,
+            benchmarkReturnPercent = benchmarkReturnPercent
         )
     }
 
@@ -1609,6 +1857,23 @@ object PortfolioCalculator {
             }
         }
         return if (matchIndex >= 0) sorted[matchIndex].closePriceUsd else null
+    }
+
+    private fun findFxOnOrBefore(sorted: List<DailyFxRecord>, epochDay: Long): Double? {
+        if (sorted.isEmpty()) return null
+        var low = 0
+        var high = sorted.lastIndex
+        var matchIndex = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (sorted[mid].epochDay <= epochDay) {
+                matchIndex = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return if (matchIndex >= 0) sorted[matchIndex].rateFromUsd else null
     }
 
     private fun findIntradayPriceOnOrBefore(sorted: List<IntradayPoint>, ts: Long): Double? {

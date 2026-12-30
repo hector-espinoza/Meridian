@@ -51,4 +51,16 @@ interface MeridianDao {
 
     @Query("DELETE FROM daily_market_snapshots")
     suspend fun clearAllSnapshots()
+
+    @Query("SELECT * FROM daily_fx_snapshots ORDER BY epochDay ASC")
+    fun observeAllFxSnapshots(): Flow<List<DailyFxSnapshotEntity>>
+
+    @Query("SELECT MAX(epochDay) FROM daily_fx_snapshots WHERE currencyCode = :currencyCode")
+    suspend fun getLatestFxEpochDay(currencyCode: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFxSnapshots(snapshots: List<DailyFxSnapshotEntity>)
+
+    @Query("DELETE FROM daily_fx_snapshots")
+    suspend fun clearAllFxSnapshots()
 }

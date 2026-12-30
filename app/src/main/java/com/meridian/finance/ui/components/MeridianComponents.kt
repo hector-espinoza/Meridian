@@ -48,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +58,8 @@ import com.meridian.finance.domain.model.ClassAllocation
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.util.Formatters
+import java.util.Locale
+import kotlin.math.abs
 
 @Composable
 fun SleekCard(
@@ -139,6 +143,7 @@ fun <T> PillSelectorRow(
 ) {
     val scrollState = rememberScrollState()
     val extended = LocalMeridianColors.current
+    val haptics = LocalHapticFeedback.current
 
     Row(
         modifier = modifier
@@ -168,7 +173,12 @@ fun <T> PillSelectorRow(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(bgColor)
-                    .clickable { onSelected(item) }
+                    .clickable {
+                        if (!isSelected) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onSelected(item)
+                    }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -250,6 +260,7 @@ fun AllocationSegmentedBar(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        val visibleSegments = allocations.filter { it.weightPercent > 0.0 }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -258,7 +269,7 @@ fun AllocationSegmentedBar(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            allocations.forEach { alloc ->
+            visibleSegments.forEach { alloc ->
                 val weight = (alloc.weightPercent / 100.0).toFloat().coerceAtLeast(0.02f)
                 Box(
                     modifier = Modifier
@@ -288,19 +299,49 @@ fun AllocationSegmentedBar(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = alloc.assetClass.shortLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${String.format("%.1f", alloc.weightPercent)}% · ${
-                                        Formatters.formatCompactCurrency(
-                                            alloc.valueDisplay,
-                                            currency,
-                                            hideBalances
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = alloc.assetClass.shortLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val drift = alloc.driftPercent
+                                    if (drift != null && abs(drift) >= 0.5) {
+                                        val isOver = drift > 0.0
+                                        val driftColor = if (abs(drift) >= 5.0) {
+                                            if (isOver) extended.negative else MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                        val sign = if (isOver) "+" else ""
+                                        Text(
+                                            text = String.format(Locale.US, "%s%.1f%%", sign, drift),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = driftColor,
+                                            maxLines = 1
                                         )
-                                    }",
+                                    }
+                                }
+                                Text(
+                                    text = buildString {
+                                        append(String.format(Locale.US, "%.1f%%", alloc.weightPercent))
+                                        alloc.targetWeightPercent?.let { target ->
+                                            append(String.format(Locale.US, " / %.0f%%", target))
+                                        }
+                                        append(" · ")
+                                        append(
+                                            Formatters.formatCompactCurrency(
+                                                alloc.valueDisplay,
+                                                currency,
+                                                hideBalances
+                                            )
+                                        )
+                                    },
                                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

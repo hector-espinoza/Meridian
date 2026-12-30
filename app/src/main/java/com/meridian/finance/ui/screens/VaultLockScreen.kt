@@ -33,12 +33,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -56,10 +60,26 @@ fun VaultLockScreen(
     modifier: Modifier = Modifier
 ) {
     val extended = LocalMeridianColors.current
+    val haptics = LocalHapticFeedback.current
     // Store typed digits in a mutable CharArray (never an immutable String) and zeroize on submit/dispose
     val pinBuffer = remember { CharArray(6) }
     var pinLength by remember { mutableIntStateOf(0) }
     var autoPrompted by remember { mutableStateOf(false) }
+
+    // Live persistent cooldown countdown (strictly cooldown only — never wipes vault data)
+    var nowEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lockoutUntil = vaultState.config.lockoutUntilEpochMs
+    val remainingLockoutSec = ((lockoutUntil - nowEpochMs + 999L) / 1000L).coerceAtLeast(0L)
+    val isLockedOut = remainingLockoutSec > 0L
+
+    LaunchedEffect(lockoutUntil) {
+        nowEpochMs = System.currentTimeMillis()
+        while (lockoutUntil > System.currentTimeMillis()) {
+            delay(500L)
+            nowEpochMs = System.currentTimeMillis()
+        }
+        nowEpochMs = System.currentTimeMillis()
+    }
 
     fun clearPinBuffer() {
         EnvelopeCryptoEngine.zeroize(pinBuffer)
@@ -67,7 +87,9 @@ fun VaultLockScreen(
     }
 
     fun appendDigit(digit: Char) {
+        if (isLockedOut || vaultState.isBusy) return
         if (pinLength < 6) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             pinBuffer[pinLength] = digit
             val nextLen = pinLength + 1
             pinLength = nextLen
@@ -85,7 +107,8 @@ fun VaultLockScreen(
 
     val canUseBiometric = vaultState.config.biometricEnabled &&
         !vaultState.config.biometricInvalidated &&
-        vaultState.biometricAvailable
+        vaultState.biometricAvailable &&
+        !isLockedOut
 
     LaunchedEffect(canUseBiometric, vaultState.isLocked) {
         if (vaultState.isLocked && canUseBiometric && !autoPrompted) {
@@ -141,10 +164,11 @@ fun VaultLockScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = if (vaultState.config.biometricInvalidated) {
-                    "Device fingerprints changed — unlock with your 6-digit PIN"
-                } else {
-                    "Enter your 6-digit PIN or scan fingerprint"
+                text = when {
+                    isLockedOut -> "Cooldown active · Vault data remains safely preserved"
+                    vaultState.config.biometricInvalidated ->
+                        "Device fingerprints changed — unlock with your 6-digit PIN"
+                    else -> "Enter your 6-digit PIN or scan fingerprint"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -181,7 +205,7 @@ fun VaultLockScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             Box(
-                modifier = Modifier.height(24.dp),
+                modifier = Modifier.height(36.dp),
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -191,6 +215,26 @@ fun VaultLockScreen(
                             strokeWidth = 2.dp,
                             color = MaterialTheme.colorScheme.primary
                         )
+                    }
+                    isLockedOut -> {
+                        val mins = remainingLockoutSec / 60L
+                        val secs = remainingLockoutSec % 60L
+                        val countdown = if (mins > 0L) {
+                            String.format(java.util.Locale.US, "%d:%02d", mins, secs)
+                        } else {
+                            "${secs}s"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = extended.negative.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "Too many attempts · Try again in $countdown",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = extended.negative,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                     vaultState.errorMessage != null -> {
                         Text(
@@ -205,8 +249,11 @@ fun VaultLockScreen(
         }
 
         // Sleek Numeric Keypad
+        val keypadEnabled = !vaultState.isBusy && !isLockedOut
         Column(
-            modifier = Modifier.widthIn(max = 320.dp),
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .alpha(if (keypadEnabled) 1f else 0.45f),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -223,7 +270,7 @@ fun VaultLockScreen(
                     digits.forEach { digit ->
                         KeypadDigitButton(
                             label = digit.toString(),
-                            enabled = !vaultState.isBusy,
+                            enabled = keypadEnabled,
                             onClick = { appendDigit(digit) }
                         )
                     }
@@ -240,7 +287,7 @@ fun VaultLockScreen(
                     modifier = Modifier
                         .size(70.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = canUseBiometric && !vaultState.isBusy) {
+                        .clickable(enabled = canUseBiometric && keypadEnabled) {
                             onRequestBiometricUnlock()
                         },
                     contentAlignment = Alignment.Center
@@ -257,7 +304,7 @@ fun VaultLockScreen(
 
                 KeypadDigitButton(
                     label = "0",
-                    enabled = !vaultState.isBusy,
+                    enabled = keypadEnabled,
                     onClick = { appendDigit('0') }
                 )
 
@@ -265,8 +312,9 @@ fun VaultLockScreen(
                     modifier = Modifier
                         .size(70.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = pinLength > 0 && !vaultState.isBusy) {
+                        .clickable(enabled = pinLength > 0 && keypadEnabled) {
                             if (pinLength > 0) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 pinLength -= 1
                                 pinBuffer[pinLength] = '\u0000'
                             }

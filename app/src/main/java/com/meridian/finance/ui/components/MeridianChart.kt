@@ -33,7 +33,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.meridian.finance.domain.model.ChartPoint
@@ -43,8 +45,10 @@ import kotlin.math.roundToInt
 /**
  * Interactive animated area/spline chart supporting:
  * - Smooth path reveal animation when series or range changes
+ * - Optional horizontal dashed period-open reference baseline (`showBaseline`)
+ * - Optional normalized benchmark dashed comparison line (`benchmarkPoints`, e.g. S&P 500)
  * - Optional conservative/optimistic shaded confidence band (Forecast screen)
- * - Touch/drag scrubbing with vertical crosshair and glowing indicator
+ * - Touch/drag scrubbing with vertical crosshair, glowing indicator, and subtle haptic feedback
  * - Optional pulsing live terminal dot when viewing Live data
  */
 @Composable
@@ -55,11 +59,15 @@ fun MeridianLineChart(
     height: Dp = 216.dp,
     showConfidenceBand: Boolean = false,
     showLivePulse: Boolean = false,
+    showBaseline: Boolean = false,
+    benchmarkPoints: List<ChartPoint> = emptyList(),
+    benchmarkColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
     animationKey: Any = points.size,
     onScrubPointChanged: (ChartPoint?) -> Unit = {}
 ) {
     val extended = LocalMeridianColors.current
     val surfaceColor = MaterialTheme.colorScheme.surface
+    val haptics = LocalHapticFeedback.current
     var scrubbedIndex by remember(points) { mutableStateOf<Int?>(null) }
 
     val revealProgress = remember { Animatable(0f) }
@@ -106,15 +114,18 @@ fun MeridianLineChart(
             return@Box
         }
 
-        val minVal = remember(points, showConfidenceBand) {
-            points.minOf { pt ->
+        val hasBenchmark = benchmarkPoints.size == points.size && benchmarkPoints.size >= 2
+        val minVal = remember(points, benchmarkPoints, showConfidenceBand) {
+            val mainMin = points.minOf { pt ->
                 if (showConfidenceBand && pt.lowBand != null) minOf(pt.value, pt.lowBand) else pt.value
             }
+            if (hasBenchmark) minOf(mainMin, benchmarkPoints.minOf { it.value }) else mainMin
         }
-        val maxVal = remember(points, showConfidenceBand) {
-            points.maxOf { pt ->
+        val maxVal = remember(points, benchmarkPoints, showConfidenceBand) {
+            val mainMax = points.maxOf { pt ->
                 if (showConfidenceBand && pt.highBand != null) maxOf(pt.value, pt.highBand) else pt.value
             }
+            if (hasBenchmark) maxOf(mainMax, benchmarkPoints.maxOf { it.value }) else mainMax
         }
         val range = (maxVal - minVal).takeIf { it > 1e-6 } ?: (maxVal.coerceAtLeast(1.0) * 0.1)
 
@@ -126,12 +137,14 @@ fun MeridianLineChart(
                         onDragStart = { offset ->
                             val idx = xToIndex(offset.x, size.width.toFloat(), points.size)
                             scrubbedIndex = idx
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onScrubPointChanged(points[idx])
                         },
                         onHorizontalDrag = { change, _ ->
                             val idx = xToIndex(change.position.x, size.width.toFloat(), points.size)
                             if (scrubbedIndex != idx) {
                                 scrubbedIndex = idx
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onScrubPointChanged(points[idx])
                             }
                         },
@@ -150,6 +163,7 @@ fun MeridianLineChart(
                         onPress = { offset ->
                             val idx = xToIndex(offset.x, size.width.toFloat(), points.size)
                             scrubbedIndex = idx
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onScrubPointChanged(points[idx])
                             tryAwaitRelease()
                             scrubbedIndex = null
@@ -184,6 +198,18 @@ fun MeridianLineChart(
                     end = Offset(size.width - horizontalPad, y),
                     strokeWidth = 1.dp.toPx(),
                     pathEffect = if (g == gridCount) null else dashEffect
+                )
+            }
+
+            // Optional period-open reference baseline so gains/losses vs start are immediately clear
+            if (showBaseline) {
+                val baselineY = yAt(points.first().value)
+                drawLine(
+                    color = lineColor.copy(alpha = 0.32f),
+                    start = Offset(horizontalPad, baselineY),
+                    end = Offset(size.width - horizontalPad, baselineY),
+                    strokeWidth = 1.2.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                 )
             }
 
@@ -251,6 +277,24 @@ fun MeridianLineChart(
                         endY = topPad + chartHeight
                     )
                 )
+
+                // Optional normalized S&P 500 benchmark dashed overlay line
+                if (hasBenchmark) {
+                    val benchCoords = benchmarkPoints.mapIndexed { idx, pt ->
+                        Offset(xAt(idx), yAt(pt.value))
+                    }
+                    val benchPath = buildSmoothPath(benchCoords)
+                    drawPath(
+                        path = benchPath,
+                        color = benchmarkColor,
+                        style = Stroke(
+                            width = 1.8.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                        )
+                    )
+                }
 
                 // Crisp primary line
                 drawPath(

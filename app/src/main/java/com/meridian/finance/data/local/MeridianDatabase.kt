@@ -12,10 +12,11 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 @Database(
     entities = [
         AssetEntity::class,
-        DailyMarketSnapshotEntity::class
+        DailyMarketSnapshotEntity::class,
+        DailyFxSnapshotEntity::class
     ],
-    version = 5,
-    exportSchema = false
+    version = 6,
+    exportSchema = true
 )
 abstract class MeridianDatabase : RoomDatabase() {
     abstract fun meridianDao(): MeridianDao
@@ -77,6 +78,34 @@ abstract class MeridianDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Lossless schema upgrade from v5 -> v6 adding optional holding cost basis (`averageCostUsd`)
+         * and the `daily_fx_snapshots` table for historical multi-currency FX conversion.
+         */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE assets ADD COLUMN averageCostUsd REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_fx_snapshots` (
+                        `currencyCode` TEXT NOT NULL,
+                        `epochDay` INTEGER NOT NULL,
+                        `rateFromUsd` REAL NOT NULL,
+                        PRIMARY KEY(`currencyCode`, `epochDay`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6
+        )
+
         @Volatile
         private var sqlCipherLoaded = false
 
@@ -100,7 +129,7 @@ abstract class MeridianDatabase : RoomDatabase() {
                 context.applicationContext,
                 MeridianDatabase::class.java,
                 DB_NAME
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            ).addMigrations(*ALL_MIGRATIONS)
 
             if (passphrase != null) {
                 ensureSqlCipherLoaded()

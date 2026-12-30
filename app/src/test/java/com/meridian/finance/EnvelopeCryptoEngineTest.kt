@@ -114,9 +114,10 @@ class EnvelopeCryptoEngineTest {
     fun progressiveLockoutSchedule_enforcesCooldownAfterFiveFailures() {
         assertEquals(0L, EnvelopeCryptoEngine.computeLockoutSeconds(4))
         assertEquals(30L, EnvelopeCryptoEngine.computeLockoutSeconds(5))
-        assertEquals(60L, EnvelopeCryptoEngine.computeLockoutSeconds(6))
-        assertEquals(120L, EnvelopeCryptoEngine.computeLockoutSeconds(7))
-        assertEquals(300L, EnvelopeCryptoEngine.computeLockoutSeconds(10))
+        assertEquals(30L, EnvelopeCryptoEngine.computeLockoutSeconds(6))
+        assertEquals(300L, EnvelopeCryptoEngine.computeLockoutSeconds(7))
+        assertEquals(300L, EnvelopeCryptoEngine.computeLockoutSeconds(8))
+        assertEquals(900L, EnvelopeCryptoEngine.computeLockoutSeconds(10))
     }
 
     @Test

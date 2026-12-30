@@ -269,6 +269,27 @@ class MarketApiClient(
         null
     }
 
+    /**
+     * Fetches closed-market daily USD -> [currencyCode] historical FX rates (e.g. `MXN=X`, `EUR=X`)
+     * for accurate historical multi-currency portfolio charts.
+     */
+    suspend fun fetchHistoricalFxRates(
+        currencyCode: String,
+        range: String = "5y",
+        now: Instant = Instant.now()
+    ): List<com.meridian.finance.domain.model.DailyFxRecord> = withContext(Dispatchers.IO) {
+        val code = currencyCode.trim().uppercase(Locale.US)
+        if (code == "USD" || code.isBlank()) return@withContext emptyList()
+        val records = fetchClosedEodHistory(symbol = "$code=X", range = range, now = now)
+        records.map {
+            com.meridian.finance.domain.model.DailyFxRecord(
+                currencyCode = code,
+                epochDay = it.epochDay,
+                rateFromUsd = it.closePriceUsd
+            )
+        }
+    }
+
     private fun parseProjectionChart(
         body: String,
         symbol: String,

@@ -175,10 +175,23 @@ data class UserPreferences(
     val lastEodSyncMarketDate: String = "",
     val equityMeanReversionEnabled: Boolean = true,
     val realEstateStabilizationEnabled: Boolean = true,
-    val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig()
+    val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig(),
+    val targetAllocationEnabled: Boolean = false,
+    val targetAllocations: Map<AssetClass, Double> = DEFAULT_TARGET_ALLOCATIONS
 ) {
     val activeCurrency: CurrencyCode
         get() = if (convertToTargetCurrency) targetCurrency else CurrencyCode.USD
+
+    companion object {
+        val DEFAULT_TARGET_ALLOCATIONS: Map<AssetClass, Double> = mapOf(
+            AssetClass.STOCK_ETF to 55.0,
+            AssetClass.CRYPTO to 10.0,
+            AssetClass.CASH_HYSA to 10.0,
+            AssetClass.BOND_CUSTOM to 10.0,
+            AssetClass.REAL_ESTATE to 5.0,
+            AssetClass.RETIREMENT_401K to 10.0
+        )
+    }
 }
 
 /**
@@ -236,7 +249,8 @@ data class AssetHolding(
     val employerMatchMonthlyUsd: Double = 0.0,
     val isRoth401k: Boolean = false,
     val apply401kEarlyWithdrawalPenalty: Boolean = false,
-    val earlyWithdrawalPenaltyPercent: Double = 0.10
+    val earlyWithdrawalPenaltyPercent: Double = 0.10,
+    val averageCostUsd: Double = 0.0
 ) {
     val isUnvestedEquity: Boolean
         get() = assetClass == AssetClass.STOCK_ETF && isVesting
@@ -252,6 +266,15 @@ data class AssetHolding(
             quantity * (1.0 - taxWithholdingPercent.coerceIn(0.0, 0.90))
         } else {
             quantity
+        }
+
+    val totalCostBasisUsd: Double
+        get() = if (averageCostUsd <= 0.0) {
+            0.0
+        } else if (isRealEstate || isRetirement401k) {
+            averageCostUsd * quantity.coerceAtLeast(1.0)
+        } else {
+            averageCostUsd * effectiveQuantity
         }
 
     val propertyMarketValueUsd: Double
@@ -324,6 +347,12 @@ data class DailyCloseRecord(
     val closePriceUsd: Double
 )
 
+data class DailyFxRecord(
+    val currencyCode: String,
+    val epochDay: Long,
+    val rateFromUsd: Double
+)
+
 data class AssetValuation(
     val holding: AssetHolding,
     val unitPriceDisplay: Double,
@@ -333,13 +362,30 @@ data class AssetValuation(
     val dayChangeDisplay: Double,
     val weightPercent: Double,
     val isLiveQuoted: Boolean,
-    val effectiveQuantity: Double = holding.effectiveQuantity
+    val effectiveQuantity: Double = holding.effectiveQuantity,
+    val periodChangePercent: Double = dayChangePercent,
+    val periodChangeDisplay: Double = dayChangeDisplay,
+    val costBasisDisplay: Double = 0.0,
+    val unrealizedGainDisplay: Double = 0.0,
+    val unrealizedGainPercent: Double? = null
 )
 
 data class ClassAllocation(
     val assetClass: AssetClass,
     val valueDisplay: Double,
-    val weightPercent: Double
+    val weightPercent: Double,
+    val targetWeightPercent: Double? = null,
+    val driftPercent: Double? = null
+)
+
+data class UpcomingVestEvent(
+    val holdingId: Long,
+    val symbol: String,
+    val name: String,
+    val vestingEpochDay: Long,
+    val netShares: Double,
+    val estimatedValueDisplay: Double,
+    val taxWithholdingPercent: Double
 )
 
 data class PortfolioStats(
@@ -353,7 +399,14 @@ data class PortfolioStats(
     val laggard: AssetValuation?,
     val allocations: List<ClassAllocation>,
     val holdingCount: Int,
-    val excludedDashboardCount: Int = 0
+    val excludedDashboardCount: Int = 0,
+    val topMover: AssetValuation? = topPerformer,
+    val totalCostBasisDisplay: Double = 0.0,
+    val totalUnrealizedGainDisplay: Double = 0.0,
+    val totalUnrealizedGainPercent: Double? = null,
+    val estimatedAnnualPassiveIncomeDisplay: Double = 0.0,
+    val upcomingVests: List<UpcomingVestEvent> = emptyList(),
+    val benchmarkReturnPercent: Double? = null
 )
 
 data class AssetLookupResult(
