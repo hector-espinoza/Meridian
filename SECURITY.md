@@ -49,9 +49,10 @@ We welcome reports covering:
 - **Third-Party Public Market Data:** Availability or pricing inaccuracies from upstream public market/FX endpoints (Yahoo Finance, ExchangeRate-API, Frankfurter).
 
 ### Accepted Risks & Design Trade-offs
-- **TLS Certificate Pinning (`java/android/missing-certificate-pinning`):** Meridian intentionally does **not** pin TLS certificates for its outbound HTTPS requests in [`MarketApiClient`](app/src/main/java/com/meridian/finance/data/remote/MarketApiClient.kt) (`query1/query2.finance.yahoo.com`, `open.er-api.com`, `api.frankfurter.dev`).
+- **TLS Certificate Pinning (`java/android/missing-certificate-pinning`):** Meridian intentionally does **not** pin TLS certificates for its outbound HTTPS requests in [`MarketApiClient`](app/src/main/java/com/meridian/finance/data/remote/MarketApiClient.kt) (`query1/query2.finance.yahoo.com`, `open.er-api.com`, `api.frankfurter.dev`, `nominatim.openstreetmap.org`, `api.census.gov`).
   - **Why:** These are third-party public APIs whose TLS certificates rotate on schedules outside Meridian's control; pinning them introduces brittle availability outages without meaningful security gain, because Meridian transmits **zero credentials, API keys, tokens, or PII** over the network.
-  - **Mitigations in place:** [`network_security_config.xml`](app/src/main/res/xml/network_security_config.xml) and [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) strictly enforce HTTPS-only transport (`cleartextTrafficPermitted="false"`, `usesCleartextTraffic="false"`) and trust **system root CAs only** (blocking user-installed MitM CAs).
+  - **Mitigations in place:** [`network_security_config.xml`](app/src/main/res/xml/network_security_config.xml) and [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml) strictly enforce HTTPS-only transport (`cleartextTrafficPermitted="false"`, `usesCleartextTraffic="false"`) and trust **system root CAs only** (blocking user-installed MitM CAs). All public HTTP requests also flow through a single `https://`-checked helper in `MarketApiClient`.
+  - **SAST Tracking:** This single query is explicitly filtered in [`.github/codeql/codeql-config.yml`](.github/codeql/codeql-config.yml) while keeping the full `security-extended` CodeQL suite active.
 
 ---
 

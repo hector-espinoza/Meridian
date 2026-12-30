@@ -42,7 +42,7 @@ jobs:
         uses: github/codeql-action/init@v4
         with:
           languages: java-kotlin
-          queries: security-extended
+          config-file: ./.github/codeql/codeql-config.yml
 
       - name: Build Kotlin sources for CodeQL dataflow analysis
         run: |

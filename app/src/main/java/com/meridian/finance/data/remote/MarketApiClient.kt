@@ -242,26 +242,17 @@ class MarketApiClient(
             "https://api.frankfurter.dev/v1/latest?base=USD" to "Live ECB"
         )
         for ((url, sourceLabel) in endpoints) {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-
+            val raw = executePublicHttpsGet(url) ?: continue
             val parsed = runCatching {
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@runCatching null
-                    val raw = response.body?.string() ?: return@runCatching null
-                    val root = json.parseToJsonElement(raw).jsonObject
-                    val ratesObj = root["rates"]?.jsonObject ?: return@runCatching null
-                    val map = mutableMapOf("USD" to 1.0)
-                    ratesObj.forEach { (code, value) ->
-                        value.jsonPrimitive.doubleOrNull?.let { rate ->
-                            if (rate > 0.0) map[code.uppercase(Locale.US)] = rate
-                        }
+                val root = json.parseToJsonElement(raw).jsonObject
+                val ratesObj = root["rates"]?.jsonObject ?: return@runCatching null
+                val map = mutableMapOf("USD" to 1.0)
+                ratesObj.forEach { (code, value) ->
+                    value.jsonPrimitive.doubleOrNull?.let { rate ->
+                        if (rate > 0.0) map[code.uppercase(Locale.US)] = rate
                     }
-                    if (map.size > 1) Pair(map.toMap(), sourceLabel) else null
                 }
+                if (map.size > 1) Pair(map.toMap(), sourceLabel) else null
             }.getOrNull()
 
             if (parsed != null) return@withContext parsed
@@ -373,18 +364,30 @@ class MarketApiClient(
         return adjClose ?: extractCloses(resultObj)
     }
 
+    /**
+     * Centralized HTTPS-only GET helper for public, key-free market/FX/address APIs.
+     * Cleartext HTTP is rejected both here and by `network_security_config.xml`.
+     */
+    private fun executePublicHttpsGet(
+        url: String,
+        userAgent: String = USER_AGENT
+    ): String? {
+        if (!url.startsWith("https://")) return null
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Accept", "application/json")
+            .build()
+        return runCatching {
+            httpClient.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
+    }
+
     private fun executeYahooGet(path: String): String? {
         for (host in YAHOO_HOSTS) {
-            val request = Request.Builder()
-                .url(host + path)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "application/json")
-                .build()
-            val responseBody = runCatching {
-                httpClient.newCall(request).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
-                }
-            }.getOrNull()
+            val responseBody = executePublicHttpsGet(host + path)
             if (!responseBody.isNullOrBlank()) return responseBody
         }
         return null
@@ -415,16 +418,12 @@ class MarketApiClient(
         if (trimmed.isNotEmpty()) {
             val encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8.name())
             val nomUrl = "https://nominatim.openstreetmap.org/search?q=$encoded&countrycodes=$cc&format=json&addressdetails=1&limit=1"
-            val nomReq = Request.Builder()
-                .url(nomUrl)
-                .header("User-Agent", "MeridianFinanceAndroid/0.3 (personal-finance-tracker)")
-                .header("Accept", "application/json")
-                .build()
-
-            runCatching {
-                httpClient.newCall(nomReq).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching
-                    val body = resp.body?.string() ?: return@runCatching
+            val body = executePublicHttpsGet(
+                url = nomUrl,
+                userAgent = "MeridianFinanceAndroid/0.7 (personal-finance-tracker)"
+            )
+            if (!body.isNullOrBlank()) {
+                runCatching {
                     val arr = json.parseToJsonElement(body).jsonArray
                     val first = arr.firstOrNull()?.jsonObject ?: return@runCatching
                     geocoded = true
@@ -506,22 +505,17 @@ class MarketApiClient(
 
     private fun fetchUsCensusZipMedianHomeValue(zip5: String): Double? {
         val url = "https://api.census.gov/data/2023/acs/acs5?get=B25077_001E,NAME&for=zip+code+tabulation+area:$zip5"
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "MeridianFinanceAndroid/0.3 (personal-finance-tracker)")
-            .header("Accept", "application/json")
-            .build()
+        val raw = executePublicHttpsGet(
+            url = url,
+            userAgent = "MeridianFinanceAndroid/0.7 (personal-finance-tracker)"
+        ) ?: return null
         return runCatching {
-            httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val raw = resp.body?.string() ?: return@runCatching null
-                val rows = json.parseToJsonElement(raw).jsonArray
-                if (rows.size < 2) return@runCatching null
-                val dataRow = rows[1].jsonArray
-                val valueStr = dataRow.firstOrNull()?.jsonPrimitive?.content ?: return@runCatching null
-                val parsed = valueStr.toDoubleOrNull() ?: return@runCatching null
-                if (parsed > 0.0) parsed else null
-            }
+            val rows = json.parseToJsonElement(raw).jsonArray
+            if (rows.size < 2) return@runCatching null
+            val dataRow = rows[1].jsonArray
+            val valueStr = dataRow.firstOrNull()?.jsonPrimitive?.content ?: return@runCatching null
+            val parsed = valueStr.toDoubleOrNull() ?: return@runCatching null
+            if (parsed > 0.0) parsed else null
         }.getOrNull()
     }
 

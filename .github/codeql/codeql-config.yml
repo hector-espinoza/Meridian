@@ -1,0 +1,14 @@
+name: "Meridian CodeQL Security Config"
+
+queries:
+  - uses: security-extended
+
+# Accepted design trade-off documented in SECURITY.md:
+# Meridian queries only public, key-free third-party market/FX/address APIs
+# (Yahoo Finance, ExchangeRate-API, Frankfurter, OSM Nominatim, US Census ACS)
+# with zero credentials, tokens, or PII transmitted. HTTPS-only + system root
+# CA verification is enforced via network_security_config.xml. Pinning third-party
+# certificates whose rotation schedule we do not control causes avoidable outages.
+query-filters:
+  - exclude:
+      id: java/android/missing-certificate-pinning
