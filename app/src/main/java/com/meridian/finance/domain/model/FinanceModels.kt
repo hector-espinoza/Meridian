@@ -162,6 +162,24 @@ data class CryptoHalvingConfig(
         get() = (bullPeakMultiplier * (1.0 - drawdownPercent.coerceIn(0.05, 0.95))).coerceAtLeast(0.1)
 }
 
+data class NotificationPreferences(
+    val enabled: Boolean = false,
+    val eodSummaryEnabled: Boolean = true,
+    val eodMinMovePercent: Double = 0.0,
+    val trendAlertsEnabled: Boolean = true,
+    val singleAssetMoveThresholdPercent: Double = 5.0,
+    val vestingRemindersEnabled: Boolean = true,
+    val rebalanceDriftEnabled: Boolean = true,
+    val rebalanceDriftThresholdPercent: Double = 5.0,
+    val fxAlertEnabled: Boolean = false,
+    val fxAlertAboveRate: Double = 0.0,
+    val fxAlertBelowRate: Double = 0.0,
+    val quietHoursEnabled: Boolean = true,
+    val quietHoursStartHour: Int = 22,
+    val quietHoursEndHour: Int = 7,
+    val vaultPublicTickerAlertsEnabled: Boolean = true
+)
+
 data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPalette: AccentPalette = AccentPalette.OBSIDIAN_EMERALD,
@@ -177,7 +195,8 @@ data class UserPreferences(
     val realEstateStabilizationEnabled: Boolean = true,
     val cryptoHalvingConfig: CryptoHalvingConfig = CryptoHalvingConfig(),
     val targetAllocationEnabled: Boolean = false,
-    val targetAllocations: Map<AssetClass, Double> = DEFAULT_TARGET_ALLOCATIONS
+    val targetAllocations: Map<AssetClass, Double> = DEFAULT_TARGET_ALLOCATIONS,
+    val notifications: NotificationPreferences = NotificationPreferences()
 ) {
     val activeCurrency: CurrencyCode
         get() = if (convertToTargetCurrency) targetCurrency else CurrencyCode.USD

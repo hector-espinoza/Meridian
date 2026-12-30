@@ -9,6 +9,7 @@ import com.meridian.finance.data.remote.MarketApiClient
 import com.meridian.finance.data.repository.LiveMarketMemoryStore
 import com.meridian.finance.data.repository.PortfolioRepository
 import com.meridian.finance.data.worker.MarketCloseSyncWorker
+import com.meridian.finance.notifications.MeridianNotificationManager
 import com.meridian.finance.security.BiometricKeystoreManager
 import com.meridian.finance.security.DeviceSecurityInspector
 import com.meridian.finance.security.HardwarePepperManager
@@ -20,6 +21,10 @@ class MeridianApplication : Application() {
     lateinit var preferencesRepository: PreferencesRepository
         private set
     lateinit var liveMarketMemoryStore: LiveMarketMemoryStore
+        private set
+    lateinit var marketApiClient: MarketApiClient
+        private set
+    lateinit var notificationManager: MeridianNotificationManager
         private set
     lateinit var vaultMetadataStore: VaultMetadataStore
         private set
@@ -38,6 +43,9 @@ class MeridianApplication : Application() {
         super.onCreate()
         preferencesRepository = PreferencesRepository(this)
         liveMarketMemoryStore = LiveMarketMemoryStore()
+        marketApiClient = MarketApiClient()
+        notificationManager = MeridianNotificationManager(this)
+        notificationManager.ensureChannelsCreated()
         vaultMetadataStore = VaultMetadataStore(this)
         biometricKeystoreManager = BiometricKeystoreManager(this)
         hardwarePepperManager = HardwarePepperManager()
@@ -52,7 +60,7 @@ class MeridianApplication : Application() {
         portfolioRepository = PortfolioRepository(
             activeDatabase = vaultSessionManager.activeDatabase,
             preferencesRepository = preferencesRepository,
-            apiClient = MarketApiClient(),
+            apiClient = marketApiClient,
             liveStore = liveMarketMemoryStore
         )
 

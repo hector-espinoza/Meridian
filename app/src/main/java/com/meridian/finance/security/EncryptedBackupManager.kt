@@ -5,6 +5,7 @@ import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.NotificationPreferences
 import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.UserPreferences
@@ -69,7 +70,22 @@ data class BackupSettingsDto(
     val cryptoHalvingDrawdownPct: Double = 0.50,
     val cryptoHalvingFloorYears: Double = 3.0,
     val targetAllocationEnabled: Boolean = false,
-    val targetAllocations: Map<String, Double> = emptyMap()
+    val targetAllocations: Map<String, Double> = emptyMap(),
+    val notifEnabled: Boolean = false,
+    val notifEodEnabled: Boolean = true,
+    val notifEodMinMovePct: Double = 0.0,
+    val notifTrendEnabled: Boolean = true,
+    val notifAssetMovePct: Double = 5.0,
+    val notifVestingEnabled: Boolean = true,
+    val notifDriftEnabled: Boolean = true,
+    val notifDriftThresholdPct: Double = 5.0,
+    val notifFxEnabled: Boolean = false,
+    val notifFxAbove: Double = 0.0,
+    val notifFxBelow: Double = 0.0,
+    val notifQuietEnabled: Boolean = true,
+    val notifQuietStartHour: Int = 22,
+    val notifQuietEndHour: Int = 7,
+    val notifVaultTickerAlerts: Boolean = true
 )
 
 @Serializable
@@ -181,7 +197,22 @@ object EncryptedBackupManager {
                 cryptoHalvingDrawdownPct = preferences.cryptoHalvingConfig.drawdownPercent,
                 cryptoHalvingFloorYears = preferences.cryptoHalvingConfig.floorHoldYears,
                 targetAllocationEnabled = preferences.targetAllocationEnabled,
-                targetAllocations = preferences.targetAllocations.mapKeys { it.key.name }
+                targetAllocations = preferences.targetAllocations.mapKeys { it.key.name },
+                notifEnabled = preferences.notifications.enabled,
+                notifEodEnabled = preferences.notifications.eodSummaryEnabled,
+                notifEodMinMovePct = preferences.notifications.eodMinMovePercent,
+                notifTrendEnabled = preferences.notifications.trendAlertsEnabled,
+                notifAssetMovePct = preferences.notifications.singleAssetMoveThresholdPercent,
+                notifVestingEnabled = preferences.notifications.vestingRemindersEnabled,
+                notifDriftEnabled = preferences.notifications.rebalanceDriftEnabled,
+                notifDriftThresholdPct = preferences.notifications.rebalanceDriftThresholdPercent,
+                notifFxEnabled = preferences.notifications.fxAlertEnabled,
+                notifFxAbove = preferences.notifications.fxAlertAboveRate,
+                notifFxBelow = preferences.notifications.fxAlertBelowRate,
+                notifQuietEnabled = preferences.notifications.quietHoursEnabled,
+                notifQuietStartHour = preferences.notifications.quietHoursStartHour,
+                notifQuietEndHour = preferences.notifications.quietHoursEndHour,
+                notifVaultTickerAlerts = preferences.notifications.vaultPublicTickerAlertsEnabled
             )
         )
 
@@ -347,7 +378,24 @@ object EncryptedBackupManager {
                         floorHoldYears = s.cryptoHalvingFloorYears.coerceIn(0.25, 8.0)
                     ),
                     targetAllocationEnabled = s.targetAllocationEnabled,
-                    targetAllocations = restoredTargets
+                    targetAllocations = restoredTargets,
+                    notifications = NotificationPreferences(
+                        enabled = s.notifEnabled,
+                        eodSummaryEnabled = s.notifEodEnabled,
+                        eodMinMovePercent = s.notifEodMinMovePct.coerceIn(0.0, 20.0),
+                        trendAlertsEnabled = s.notifTrendEnabled,
+                        singleAssetMoveThresholdPercent = s.notifAssetMovePct.coerceIn(1.0, 50.0),
+                        vestingRemindersEnabled = s.notifVestingEnabled,
+                        rebalanceDriftEnabled = s.notifDriftEnabled,
+                        rebalanceDriftThresholdPercent = s.notifDriftThresholdPct.coerceIn(1.0, 50.0),
+                        fxAlertEnabled = s.notifFxEnabled,
+                        fxAlertAboveRate = s.notifFxAbove.coerceAtLeast(0.0),
+                        fxAlertBelowRate = s.notifFxBelow.coerceAtLeast(0.0),
+                        quietHoursEnabled = s.notifQuietEnabled,
+                        quietHoursStartHour = s.notifQuietStartHour.coerceIn(0, 23),
+                        quietHoursEndHour = s.notifQuietEndHour.coerceIn(0, 23),
+                        vaultPublicTickerAlertsEnabled = s.notifVaultTickerAlerts
+                    )
                 )
 
                 RestoredBackupData(

@@ -4,6 +4,8 @@
     <!-- Used exclusively for public market quotes, historical EOD bars, and live FX rates -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Requested on-demand only when the user enables local EOD/trend alerts in Profile -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!--
         Security hardening:

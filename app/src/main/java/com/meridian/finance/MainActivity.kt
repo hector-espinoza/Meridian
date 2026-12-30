@@ -1,5 +1,6 @@
 package com.meridian.finance
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.SystemBarStyle
@@ -51,6 +52,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.meridian.finance.domain.model.ThemeMode
+import com.meridian.finance.notifications.MeridianNotificationManager
 import com.meridian.finance.security.BiometricKeystoreManager
 import com.meridian.finance.security.CipherInitResult
 import com.meridian.finance.security.VaultSessionState
@@ -61,6 +63,7 @@ import com.meridian.finance.ui.screens.ProfileScreen
 import com.meridian.finance.ui.screens.VaultLockScreen
 import com.meridian.finance.ui.theme.LocalMeridianColors
 import com.meridian.finance.ui.theme.MeridianTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 private enum class MeridianTab(val label: String, val icon: ImageVector) {
     DASHBOARD("Dashboard", Icons.AutoMirrored.Outlined.ShowChart),
@@ -69,9 +72,22 @@ private enum class MeridianTab(val label: String, val icon: ImageVector) {
 }
 
 class MainActivity : FragmentActivity() {
+    private val pendingNotificationTab = MutableStateFlow<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(MeridianNotificationManager.EXTRA_OPEN_TAB)?.let {
+            pendingNotificationTab.value = it
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as MeridianApplication
+        intent?.getStringExtra(MeridianNotificationManager.EXTRA_OPEN_TAB)?.let {
+            pendingNotificationTab.value = it
+        }
 
         setContent {
             val viewModel: MeridianViewModel = viewModel(
@@ -80,7 +96,8 @@ class MainActivity : FragmentActivity() {
                     repository = app.portfolioRepository,
                     preferencesRepository = app.preferencesRepository,
                     vaultSessionManager = app.vaultSessionManager,
-                    deviceSecurityInspector = app.deviceSecurityInspector
+                    deviceSecurityInspector = app.deviceSecurityInspector,
+                    notificationManager = app.notificationManager
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -89,6 +106,7 @@ class MainActivity : FragmentActivity() {
             val lookupState by viewModel.lookupState.collectAsStateWithLifecycle()
             val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
             val securityTelemetry by viewModel.securityTelemetry.collectAsStateWithLifecycle()
+            val requestedTab by pendingNotificationTab.collectAsStateWithLifecycle()
 
             val isDark = when (uiState.preferences.themeMode) {
                 ThemeMode.DARK -> true
@@ -168,6 +186,8 @@ class MainActivity : FragmentActivity() {
                             lookupState = lookupState,
                             vaultState = vaultState,
                             securityTelemetry = securityTelemetry,
+                            requestedTab = requestedTab,
+                            onConsumeRequestedTab = { pendingNotificationTab.value = null },
                             onRequestBiometricEnrollment = {
                                 launchBiometricEnrollment(
                                     activity = this@MainActivity,
@@ -254,12 +274,31 @@ private fun MeridianAppShell(
     lookupState: com.meridian.finance.ui.AssetLookupUiState,
     vaultState: VaultSessionState,
     securityTelemetry: com.meridian.finance.security.SecurityTelemetrySnapshot,
+    requestedTab: String?,
+    onConsumeRequestedTab: () -> Unit,
     onRequestBiometricEnrollment: () -> Unit
 ) {
     var activeTab by rememberSaveable { mutableStateOf(MeridianTab.DASHBOARD) }
     var openProfileAddSheet by remember { mutableStateOf(false) }
     var pendingEditHolding by remember { mutableStateOf<com.meridian.finance.domain.model.AssetHolding?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(requestedTab) {
+        when (requestedTab?.lowercase()) {
+            "profile" -> {
+                activeTab = MeridianTab.PROFILE
+                onConsumeRequestedTab()
+            }
+            "forecast" -> {
+                activeTab = MeridianTab.FORECAST
+                onConsumeRequestedTab()
+            }
+            "dashboard" -> {
+                activeTab = MeridianTab.DASHBOARD
+                onConsumeRequestedTab()
+            }
+        }
+    }
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage ?: return@LaunchedEffect
@@ -364,6 +403,8 @@ private fun MeridianAppShell(
                         onCryptoHalvingConfigChanged = viewModel::setCryptoHalvingConfig,
                         onTargetAllocationEnabledChanged = viewModel::setTargetAllocationEnabled,
                         onTargetAllocationsChanged = viewModel::setTargetAllocations,
+                        onNotificationPreferencesChanged = viewModel::setNotificationPreferences,
+                        onSendTestNotification = viewModel::sendTestNotification,
                         onTickerQueryChanged = viewModel::onTickerQueryChanged,
                         onFetchProjection = viewModel::fetchProjectionForSymbol,
                         onLookupRealEstate = viewModel::lookupRealEstateValuation,

@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.meridian.finance.data.local.PreferencesRepository
 import com.meridian.finance.data.repository.EodSyncResult
 import com.meridian.finance.data.repository.PortfolioRepository
+import com.meridian.finance.data.worker.MarketTrendAlertWorker
 import com.meridian.finance.domain.calculator.PortfolioCalculator
 import com.meridian.finance.domain.csv.CsvImportResult
 import com.meridian.finance.domain.csv.PortfolioCsvCodec
@@ -22,6 +23,7 @@ import com.meridian.finance.domain.model.DailyCloseRecord
 import com.meridian.finance.domain.model.DailyFxRecord
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.ForecastSummary
+import com.meridian.finance.domain.model.NotificationPreferences
 import com.meridian.finance.domain.model.PortfolioStats
 import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.RealEstateLookupResult
@@ -29,6 +31,7 @@ import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.TickerSuggestion
 import com.meridian.finance.domain.model.TimeRange
 import com.meridian.finance.domain.model.UserPreferences
+import com.meridian.finance.notifications.MeridianNotificationManager
 import com.meridian.finance.security.CipherInitResult
 import com.meridian.finance.security.DeviceSecurityInspector
 import com.meridian.finance.security.SecurityTelemetrySnapshot
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -52,6 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
+import java.util.Locale
 import javax.crypto.Cipher
 
 data class MeridianUiState(
@@ -164,7 +169,8 @@ class MeridianViewModel(
     private val repository: PortfolioRepository,
     private val preferencesRepository: PreferencesRepository,
     private val vaultSessionManager: VaultSessionManager,
-    private val deviceSecurityInspector: DeviceSecurityInspector
+    private val deviceSecurityInspector: DeviceSecurityInspector,
+    private val notificationManager: MeridianNotificationManager
 ) : ViewModel() {
 
     val vaultState: StateFlow<VaultSessionState> = vaultSessionManager.sessionState
@@ -473,6 +479,40 @@ class MeridianViewModel(
                 )
             }
         }
+        // Keep Option A public ticker watchlist (symbols only — never balances/quantities) synced while unlocked.
+        viewModelScope.launch {
+            combine(
+                repository.holdings,
+                preferencesRepository.preferences.map { it.notifications.vaultPublicTickerAlertsEnabled }.distinctUntilChanged(),
+                vaultState.map { it.isReady && !it.isLocked }.distinctUntilChanged()
+            ) { holdings, allowTickerAlerts, isUnlocked ->
+                Triple(holdings, allowTickerAlerts, isUnlocked)
+            }.collect { (holdings, allowTickerAlerts, isUnlocked) ->
+                if (!allowTickerAlerts) {
+                    preferencesRepository.updatePublicWatchlistTickers(emptySet())
+                } else if (isUnlocked) {
+                    val tickers = holdings
+                        .filter { it.assetClass.isMarketTracked }
+                        .map { it.symbol.trim().uppercase(Locale.US) }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                    preferencesRepository.updatePublicWatchlistTickers(tickers)
+                }
+            }
+        }
+        // Keep periodic intraday trend & FX alert worker scheduled or cancelled based on user settings.
+        viewModelScope.launch {
+            preferencesRepository.preferences
+                .map { it.notifications }
+                .distinctUntilChanged { a, b ->
+                    a.enabled == b.enabled &&
+                        a.trendAlertsEnabled == b.trendAlertsEnabled &&
+                        a.fxAlertEnabled == b.fxAlertEnabled
+                }
+                .collect { notif ->
+                    MarketTrendAlertWorker.scheduleOrCancel(appContext, notif)
+                }
+        }
         startLiveAutoRefreshLoop()
     }
 
@@ -679,6 +719,24 @@ class MeridianViewModel(
         viewModelScope.launch {
             preferencesRepository.setTargetAllocations(targets)
             showStatus("Target allocation saved")
+        }
+    }
+
+    fun setNotificationPreferences(notif: NotificationPreferences) {
+        viewModelScope.launch {
+            preferencesRepository.setNotificationPreferences(notif)
+            MarketTrendAlertWorker.scheduleOrCancel(appContext, notif)
+        }
+    }
+
+    fun sendTestNotification() {
+        val posted = notificationManager.sendTestNotification(
+            isVaultEncrypted = vaultState.value.config.encryptionEnabled
+        )
+        if (posted) {
+            showStatus("Test notification sent")
+        } else {
+            showStatus("Enable Android notification permission to preview alerts")
         }
     }
 
@@ -965,7 +1023,8 @@ class MeridianViewModel(
             repository: PortfolioRepository,
             preferencesRepository: PreferencesRepository,
             vaultSessionManager: VaultSessionManager,
-            deviceSecurityInspector: DeviceSecurityInspector
+            deviceSecurityInspector: DeviceSecurityInspector,
+            notificationManager: MeridianNotificationManager
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -974,7 +1033,8 @@ class MeridianViewModel(
                     repository = repository,
                     preferencesRepository = preferencesRepository,
                     vaultSessionManager = vaultSessionManager,
-                    deviceSecurityInspector = deviceSecurityInspector
+                    deviceSecurityInspector = deviceSecurityInspector,
+                    notificationManager = notificationManager
                 ) as T
             }
         }
