@@ -1,6 +1,9 @@
 package com.meridian.finance.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.meridian.finance.domain.calculator.PortfolioCalculator
 import com.meridian.finance.domain.model.AccentPalette
 import com.meridian.finance.domain.model.AssetClass
@@ -71,6 +75,7 @@ import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.NotificationPreferences
 import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.ThemeMode
@@ -136,6 +141,8 @@ fun ProfileScreen(
     onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit,
     onTargetAllocationEnabledChanged: (Boolean) -> Unit,
     onTargetAllocationsChanged: (Map<AssetClass, Double>) -> Unit,
+    onNotificationPreferencesChanged: (NotificationPreferences) -> Unit,
+    onSendTestNotification: () -> Unit,
     onTickerQueryChanged: (String, AssetClass) -> Unit,
     onFetchProjection: (String, AssetClass, (AssetLookupResult) -> Unit) -> Unit,
     onLookupRealEstate: (String, PropertyCountry, (RealEstateLookupResult) -> Unit) -> Unit,
@@ -902,6 +909,20 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
+
+        // Local Notifications & Alerts Card (Option A Vault Privacy)
+        item {
+            NotificationsCard(
+                notifications = prefs.notifications,
+                targetCurrency = prefs.targetCurrency,
+                liveTargetRateFromUsd = uiState.targetCurrencyRateFromUsd,
+                targetAllocationEnabled = prefs.targetAllocationEnabled,
+                isVaultEncrypted = vaultCfg.encryptionEnabled,
+                onUpdate = onNotificationPreferencesChanged,
+                onSendTest = onSendTestNotification,
+                onShowNotice = onShowNotice
+            )
         }
 
         // Security & Encryption Vault Card
@@ -3855,3 +3876,430 @@ private fun AddEditAssetSheetContent(
         }
     }
 }
+
+@Composable
+private fun NotificationsCard(
+    notifications: NotificationPreferences,
+    targetCurrency: CurrencyCode,
+    liveTargetRateFromUsd: Double,
+    targetAllocationEnabled: Boolean,
+    isVaultEncrypted: Boolean,
+    onUpdate: (NotificationPreferences) -> Unit,
+    onSendTest: () -> Unit,
+    onShowNotice: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val extended = LocalMeridianColors.current
+    var pendingActionAfterPermission by remember { mutableStateOf<String?>(null) }
+
+    val fxAboveInit = if (notifications.fxAlertAboveRate > 0.0) {
+        String.format(Locale.US, if (targetCurrency.fractionDigits == 0) "%.2f" else "%.4f", notifications.fxAlertAboveRate)
+    } else ""
+    val fxBelowInit = if (notifications.fxAlertBelowRate > 0.0) {
+        String.format(Locale.US, if (targetCurrency.fractionDigits == 0) "%.2f" else "%.4f", notifications.fxAlertBelowRate)
+    } else ""
+
+    var fxAboveText by remember(notifications.fxAlertAboveRate, targetCurrency) { mutableStateOf(fxAboveInit) }
+    var fxBelowText by remember(notifications.fxAlertBelowRate, targetCurrency) { mutableStateOf(fxBelowInit) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingActionAfterPermission
+        pendingActionAfterPermission = null
+        if (granted) {
+            when (action) {
+                "ENABLE" -> {
+                    onUpdate(notifications.copy(enabled = true))
+                    onShowNotice("On-device notifications enabled")
+                }
+                "TEST" -> onSendTest()
+            }
+        } else {
+            onShowNotice("Notification permission denied — enable it in Android Settings")
+        }
+    }
+
+    fun hasPostPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun requestOrRun(action: String, onGranted: () -> Unit) {
+        if (hasPostPermission()) {
+            onGranted()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingActionAfterPermission = action
+            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onGranted()
+        }
+    }
+
+    SleekCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Notifications & Alerts",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "100% on-device WorkManager alerts · zero cloud push",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            MeridianSwitch(
+                checked = notifications.enabled,
+                onCheckedChange = { wantEnabled ->
+                    if (wantEnabled) {
+                        requestOrRun("ENABLE") {
+                            onUpdate(notifications.copy(enabled = true))
+                        }
+                    } else {
+                        onUpdate(notifications.copy(enabled = false))
+                    }
+                }
+            )
+        }
+
+        AnimatedVisibility(visible = notifications.enabled) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // 1. Daily EOD Market Summary
+                NotificationToggleRow(
+                    title = "Daily EOD Market Summary",
+                    subtitle = "Weekdays after 4:15 PM ET market close",
+                    checked = notifications.eodSummaryEnabled,
+                    onCheckedChange = { onUpdate(notifications.copy(eodSummaryEnabled = it)) }
+                )
+                AnimatedVisibility(visible = notifications.eodSummaryEnabled) {
+                    Column(modifier = Modifier.padding(top = 8.dp)) {
+                        Text(
+                            text = "Only notify if daily portfolio move is at least",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                0.0 to "Always",
+                                0.5 to "≥0.5%",
+                                1.0 to "≥1%",
+                                2.0 to "≥2%"
+                            ).forEach { (pct, label) ->
+                                NotificationOptionPill(
+                                    label = label,
+                                    selected = kotlin.math.abs(notifications.eodMinMovePercent - pct) < 0.01,
+                                    onClick = { onUpdate(notifications.copy(eodMinMovePercent = pct)) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // 2. Significant Trend & Volatility Alerts
+                NotificationToggleRow(
+                    title = "Trend & Volatility Alerts",
+                    subtitle = "Single-asset swings & 3-day pullback/rally streaks",
+                    checked = notifications.trendAlertsEnabled,
+                    onCheckedChange = { onUpdate(notifications.copy(trendAlertsEnabled = it)) }
+                )
+                AnimatedVisibility(visible = notifications.trendAlertsEnabled) {
+                    Column(modifier = Modifier.padding(top = 8.dp)) {
+                        Text(
+                            text = "Single-asset daily swing threshold",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(3.0, 5.0, 8.0, 10.0).forEach { pct ->
+                                NotificationOptionPill(
+                                    label = "±${pct.toInt()}%",
+                                    selected = kotlin.math.abs(notifications.singleAssetMoveThresholdPercent - pct) < 0.01,
+                                    onClick = {
+                                        onUpdate(notifications.copy(singleAssetMoveThresholdPercent = pct))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // 3. Equity Vesting Reminders
+                NotificationToggleRow(
+                    title = "Equity Vesting Reminders",
+                    subtitle = "7-day vesting heads-up & vest-day net share auto-merge",
+                    checked = notifications.vestingRemindersEnabled,
+                    onCheckedChange = { onUpdate(notifications.copy(vestingRemindersEnabled = it)) }
+                )
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // 4a. Target Allocation Drift Alerts
+                NotificationToggleRow(
+                    title = "Rebalance Drift Alerts",
+                    subtitle = if (targetAllocationEnabled) {
+                        "Alert at EOD when any asset class drifts ≥${notifications.rebalanceDriftThresholdPercent.toInt()}% from target"
+                    } else {
+                        "Enable Target Allocation above to activate drift alerts"
+                    },
+                    checked = notifications.rebalanceDriftEnabled,
+                    onCheckedChange = { onUpdate(notifications.copy(rebalanceDriftEnabled = it)) }
+                )
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // 4b. FX Rate Target Alerts
+                val spotRateLabel = String.format(
+                    Locale.US,
+                    if (targetCurrency.fractionDigits == 0) "%.2f" else "%.4f",
+                    liveTargetRateFromUsd
+                )
+                NotificationToggleRow(
+                    title = "FX Rate Alerts (USD → ${targetCurrency.code})",
+                    subtitle = "Live spot: 1 USD = $spotRateLabel ${targetCurrency.code}",
+                    checked = notifications.fxAlertEnabled,
+                    onCheckedChange = { onUpdate(notifications.copy(fxAlertEnabled = it)) }
+                )
+                AnimatedVisibility(visible = notifications.fxAlertEnabled) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MeridianTextField(
+                                value = fxAboveText,
+                                onValueChange = { fxAboveText = it },
+                                label = "Notify Above",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeridianTextField(
+                                value = fxBelowText,
+                                onValueChange = { fxBelowText = it },
+                                label = "Notify Below",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        MeridianOutlinedButton(
+                            onClick = {
+                                val above = fxAboveText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                val below = fxBelowText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                                onUpdate(
+                                    notifications.copy(
+                                        fxAlertAboveRate = above,
+                                        fxAlertBelowRate = below
+                                    )
+                                )
+                                onShowNotice("FX alert targets saved")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Save FX Alert Targets")
+                        }
+                    }
+                }
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // Quiet Hours
+                NotificationToggleRow(
+                    title = "Quiet Hours (10 PM – 7 AM)",
+                    subtitle = "Suppress background alerts overnight",
+                    checked = notifications.quietHoursEnabled,
+                    onCheckedChange = { onUpdate(notifications.copy(quietHoursEnabled = it)) }
+                )
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // Option A Vault Privacy Control
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, extended.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Vault Privacy (Option A)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (isVaultEncrypted) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (isVaultEncrypted) "Vault Locked-Safe" else "Ready",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isVaultEncrypted) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "Public ticker alerts while SQLCipher is locked (tickers only — zero quantities, balances, or cost basis). Lock-screen text is always redacted.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            MeridianSwitch(
+                                checked = notifications.vaultPublicTickerAlertsEnabled,
+                                onCheckedChange = {
+                                    onUpdate(notifications.copy(vaultPublicTickerAlertsEnabled = it))
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                MeridianOutlinedButton(
+                    onClick = {
+                        requestOrRun("TEST") {
+                            onSendTest()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Send Test Notification")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        MeridianSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun NotificationOptionPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val extended = LocalMeridianColors.current
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else extended.cardBorder
+        )
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+

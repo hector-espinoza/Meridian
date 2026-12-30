@@ -9,14 +9,17 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.meridian.finance.domain.model.AccentPalette
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.NotificationPreferences
 import com.meridian.finance.domain.model.ThemeMode
 import com.meridian.finance.domain.model.UserPreferences
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.meridianDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -24,7 +27,7 @@ private val Context.meridianDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * Persists strictly non-sensitive display and sync preferences in Jetpack DataStore.
+ * Persists strictly non-sensitive display, sync, and local notification preferences in Jetpack DataStore.
  */
 class PreferencesRepository(private val context: Context) {
 
@@ -54,6 +57,27 @@ class PreferencesRepository(private val context: Context) {
         val TARGET_ALLOCATION_ENABLED = booleanPreferencesKey("target_allocation_enabled")
         fun targetAllocationKey(assetClass: AssetClass) =
             doublePreferencesKey("target_alloc_${assetClass.name}")
+
+        // Local notification settings
+        val NOTIF_ENABLED = booleanPreferencesKey("notif_enabled")
+        val NOTIF_EOD_ENABLED = booleanPreferencesKey("notif_eod_enabled")
+        val NOTIF_EOD_MIN_MOVE_PCT = doublePreferencesKey("notif_eod_min_move_pct")
+        val NOTIF_TREND_ENABLED = booleanPreferencesKey("notif_trend_enabled")
+        val NOTIF_ASSET_MOVE_PCT = doublePreferencesKey("notif_asset_move_pct")
+        val NOTIF_VESTING_ENABLED = booleanPreferencesKey("notif_vesting_enabled")
+        val NOTIF_DRIFT_ENABLED = booleanPreferencesKey("notif_drift_enabled")
+        val NOTIF_DRIFT_THRESHOLD_PCT = doublePreferencesKey("notif_drift_threshold_pct")
+        val NOTIF_FX_ENABLED = booleanPreferencesKey("notif_fx_enabled")
+        val NOTIF_FX_ABOVE = doublePreferencesKey("notif_fx_above")
+        val NOTIF_FX_BELOW = doublePreferencesKey("notif_fx_below")
+        val NOTIF_QUIET_ENABLED = booleanPreferencesKey("notif_quiet_enabled")
+        val NOTIF_QUIET_START_HOUR = intPreferencesKey("notif_quiet_start_hour")
+        val NOTIF_QUIET_END_HOUR = intPreferencesKey("notif_quiet_end_hour")
+        val NOTIF_VAULT_TICKER_ALERTS = booleanPreferencesKey("notif_vault_ticker_alerts")
+
+        // Option A strict vault privacy: ticker symbols ONLY (zero quantities, zero balances, zero cost basis)
+        val PUBLIC_WATCHLIST_TICKERS = stringSetPreferencesKey("public_watchlist_tickers")
+        val SENT_ALERT_DEDUP_KEYS = stringSetPreferencesKey("sent_alert_dedup_keys")
     }
 
     val preferences: Flow<UserPreferences> = context.meridianDataStore.data.map { prefs ->
@@ -74,6 +98,23 @@ class PreferencesRepository(private val context: Context) {
                 ?: UserPreferences.DEFAULT_TARGET_ALLOCATIONS[ac]
                 ?: 0.0).coerceIn(0.0, 100.0)
         }
+        val notifPrefs = NotificationPreferences(
+            enabled = prefs[Keys.NOTIF_ENABLED] ?: false,
+            eodSummaryEnabled = prefs[Keys.NOTIF_EOD_ENABLED] ?: true,
+            eodMinMovePercent = (prefs[Keys.NOTIF_EOD_MIN_MOVE_PCT] ?: 0.0).coerceIn(0.0, 20.0),
+            trendAlertsEnabled = prefs[Keys.NOTIF_TREND_ENABLED] ?: true,
+            singleAssetMoveThresholdPercent = (prefs[Keys.NOTIF_ASSET_MOVE_PCT] ?: 5.0).coerceIn(1.0, 50.0),
+            vestingRemindersEnabled = prefs[Keys.NOTIF_VESTING_ENABLED] ?: true,
+            rebalanceDriftEnabled = prefs[Keys.NOTIF_DRIFT_ENABLED] ?: true,
+            rebalanceDriftThresholdPercent = (prefs[Keys.NOTIF_DRIFT_THRESHOLD_PCT] ?: 5.0).coerceIn(1.0, 50.0),
+            fxAlertEnabled = prefs[Keys.NOTIF_FX_ENABLED] ?: false,
+            fxAlertAboveRate = (prefs[Keys.NOTIF_FX_ABOVE] ?: 0.0).coerceAtLeast(0.0),
+            fxAlertBelowRate = (prefs[Keys.NOTIF_FX_BELOW] ?: 0.0).coerceAtLeast(0.0),
+            quietHoursEnabled = prefs[Keys.NOTIF_QUIET_ENABLED] ?: true,
+            quietHoursStartHour = (prefs[Keys.NOTIF_QUIET_START_HOUR] ?: 22).coerceIn(0, 23),
+            quietHoursEndHour = (prefs[Keys.NOTIF_QUIET_END_HOUR] ?: 7).coerceIn(0, 23),
+            vaultPublicTickerAlertsEnabled = prefs[Keys.NOTIF_VAULT_TICKER_ALERTS] ?: true
+        )
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } }
@@ -93,7 +134,8 @@ class PreferencesRepository(private val context: Context) {
             realEstateStabilizationEnabled = prefs[Keys.REAL_ESTATE_STABILIZATION] ?: true,
             cryptoHalvingConfig = halving,
             targetAllocationEnabled = prefs[Keys.TARGET_ALLOCATION_ENABLED] ?: false,
-            targetAllocations = targetAllocations
+            targetAllocations = targetAllocations,
+            notifications = notifPrefs
         )
     }
 
@@ -162,6 +204,60 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setNotificationPreferences(notif: NotificationPreferences) {
+        context.meridianDataStore.edit {
+            it[Keys.NOTIF_ENABLED] = notif.enabled
+            it[Keys.NOTIF_EOD_ENABLED] = notif.eodSummaryEnabled
+            it[Keys.NOTIF_EOD_MIN_MOVE_PCT] = notif.eodMinMovePercent.coerceIn(0.0, 20.0)
+            it[Keys.NOTIF_TREND_ENABLED] = notif.trendAlertsEnabled
+            it[Keys.NOTIF_ASSET_MOVE_PCT] = notif.singleAssetMoveThresholdPercent.coerceIn(1.0, 50.0)
+            it[Keys.NOTIF_VESTING_ENABLED] = notif.vestingRemindersEnabled
+            it[Keys.NOTIF_DRIFT_ENABLED] = notif.rebalanceDriftEnabled
+            it[Keys.NOTIF_DRIFT_THRESHOLD_PCT] = notif.rebalanceDriftThresholdPercent.coerceIn(1.0, 50.0)
+            it[Keys.NOTIF_FX_ENABLED] = notif.fxAlertEnabled
+            it[Keys.NOTIF_FX_ABOVE] = notif.fxAlertAboveRate.coerceAtLeast(0.0)
+            it[Keys.NOTIF_FX_BELOW] = notif.fxAlertBelowRate.coerceAtLeast(0.0)
+            it[Keys.NOTIF_QUIET_ENABLED] = notif.quietHoursEnabled
+            it[Keys.NOTIF_QUIET_START_HOUR] = notif.quietHoursStartHour.coerceIn(0, 23)
+            it[Keys.NOTIF_QUIET_END_HOUR] = notif.quietHoursEndHour.coerceIn(0, 23)
+            it[Keys.NOTIF_VAULT_TICKER_ALERTS] = notif.vaultPublicTickerAlertsEnabled
+            if (!notif.vaultPublicTickerAlertsEnabled) {
+                it[Keys.PUBLIC_WATCHLIST_TICKERS] = emptySet()
+            }
+        }
+    }
+
+    /**
+     * Stores ONLY uppercase public ticker symbols (never quantities, balances, or cost basis)
+     * so Option A background alerts can check public market swings while SQLCipher is locked.
+     */
+    suspend fun updatePublicWatchlistTickers(tickers: Set<String>) {
+        val cleaned = tickers
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+            .take(30)
+            .toSet()
+        context.meridianDataStore.edit {
+            it[Keys.PUBLIC_WATCHLIST_TICKERS] = cleaned
+        }
+    }
+
+    suspend fun getPublicWatchlistTickersOnce(): Set<String> =
+        context.meridianDataStore.data.first()[Keys.PUBLIC_WATCHLIST_TICKERS].orEmpty()
+
+    suspend fun getSentAlertDedupKeysOnce(): Set<String> =
+        context.meridianDataStore.data.first()[Keys.SENT_ALERT_DEDUP_KEYS].orEmpty()
+
+    suspend fun recordSentAlertDedupKeys(newKeys: Set<String>, retainPrefixDate: String) {
+        if (newKeys.isEmpty()) return
+        context.meridianDataStore.edit { prefs ->
+            val existing = prefs[Keys.SENT_ALERT_DEDUP_KEYS].orEmpty()
+                .filter { it.startsWith(retainPrefixDate) }
+                .toSet()
+            prefs[Keys.SENT_ALERT_DEDUP_KEYS] = (existing + newKeys).take(100).toSet()
+        }
+    }
+
     suspend fun restoreFromBackup(restored: UserPreferences) {
         context.meridianDataStore.edit {
             it[Keys.THEME_MODE] = restored.themeMode.name
@@ -187,6 +283,22 @@ class PreferencesRepository(private val context: Context) {
                     ?: 0.0
                 it[Keys.targetAllocationKey(ac)] = w.coerceIn(0.0, 100.0)
             }
+            val n = restored.notifications
+            it[Keys.NOTIF_ENABLED] = n.enabled
+            it[Keys.NOTIF_EOD_ENABLED] = n.eodSummaryEnabled
+            it[Keys.NOTIF_EOD_MIN_MOVE_PCT] = n.eodMinMovePercent.coerceIn(0.0, 20.0)
+            it[Keys.NOTIF_TREND_ENABLED] = n.trendAlertsEnabled
+            it[Keys.NOTIF_ASSET_MOVE_PCT] = n.singleAssetMoveThresholdPercent.coerceIn(1.0, 50.0)
+            it[Keys.NOTIF_VESTING_ENABLED] = n.vestingRemindersEnabled
+            it[Keys.NOTIF_DRIFT_ENABLED] = n.rebalanceDriftEnabled
+            it[Keys.NOTIF_DRIFT_THRESHOLD_PCT] = n.rebalanceDriftThresholdPercent.coerceIn(1.0, 50.0)
+            it[Keys.NOTIF_FX_ENABLED] = n.fxAlertEnabled
+            it[Keys.NOTIF_FX_ABOVE] = n.fxAlertAboveRate.coerceAtLeast(0.0)
+            it[Keys.NOTIF_FX_BELOW] = n.fxAlertBelowRate.coerceAtLeast(0.0)
+            it[Keys.NOTIF_QUIET_ENABLED] = n.quietHoursEnabled
+            it[Keys.NOTIF_QUIET_START_HOUR] = n.quietHoursStartHour.coerceIn(0, 23)
+            it[Keys.NOTIF_QUIET_END_HOUR] = n.quietHoursEndHour.coerceIn(0, 23)
+            it[Keys.NOTIF_VAULT_TICKER_ALERTS] = n.vaultPublicTickerAlertsEnabled
             it[Keys.SAMPLE_BANNER_DISMISSED] = true
         }
     }
