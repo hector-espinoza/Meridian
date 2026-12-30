@@ -18,6 +18,7 @@ data class SecurityTelemetrySnapshot(
     val pepperKeyBacking: String,
     val biometricStatusLabel: String,
     val databaseCipherSpec: String,
+    val keyWrapCipherSpec: String,
     val kdfSpec: String,
     val flagSecureActive: Boolean,
     val buildPostureLabel: String,
@@ -63,10 +64,12 @@ class DeviceSecurityInspector(private val context: Context) {
         }
 
         val dbSpec = if (vaultState.config.encryptionEnabled) {
-            "SQLCipher 4.6 · AES-256-CBC + HMAC-SHA512"
+            "SQLCipher 4.22 · AES-256-CBC + HMAC-SHA512 (EtM)"
         } else {
             "Standard Room SQLite (Plaintext)"
         }
+
+        val keyWrapSpec = "AES-256-GCM (AEAD)"
 
         val kdfSpec = if (vaultState.config.encryptionEnabled) {
             val pepperNote = if (vaultState.config.pinSlot?.hardwarePeppered == true) {
@@ -93,6 +96,7 @@ class DeviceSecurityInspector(private val context: Context) {
             pepperKeyBacking = pepperKeyLevel,
             biometricStatusLabel = bioStatus,
             databaseCipherSpec = dbSpec,
+            keyWrapCipherSpec = keyWrapSpec,
             kdfSpec = kdfSpec,
             flagSecureActive = vaultState.config.encryptionEnabled,
             buildPostureLabel = buildLabel,
