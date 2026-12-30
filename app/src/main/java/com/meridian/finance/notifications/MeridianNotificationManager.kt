@@ -115,7 +115,7 @@ class MeridianNotificationManager(private val context: Context) {
             category = NotificationCategory.EOD_SUMMARY,
             title = if (isVaultEncrypted) "Meridian Alert · Vault Privacy Active" else "Meridian Alerts Ready",
             body = if (isVaultEncrypted) {
-                "Option A active: public ticker & FX alerts run without exposing balances or quantities. Lock screen details are redacted."
+                "Vault privacy active: public ticker & FX alerts run without exposing balances or quantities. Lock-screen details are redacted."
             } else {
                 "EOD summaries, trend swings, vesting reminders, and rebalance/FX alerts are enabled with lock-screen privacy."
             }
