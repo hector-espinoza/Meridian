@@ -87,6 +87,7 @@ fun DashboardScreen(
     onLockVaultNow: () -> Unit,
     onSelectTimeRange: (TimeRange) -> Unit,
     onSelectClassFilter: (AssetClass?) -> Unit,
+    onToggleBenchmarkOverlay: () -> Unit,
     onToggleConvertCurrency: (Boolean) -> Unit,
     onToggleHideBalances: () -> Unit,
     onRefreshLive: () -> Unit,
@@ -315,23 +316,63 @@ fun DashboardScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                Text(
-                    text = if (seriesMin != null && seriesMax != null && uiState.chartSeries.size >= 2) {
-                        "Range: ${
-                            Formatters.formatCompactCurrency(seriesMin, currency, hidden)
-                        } – ${
-                            Formatters.formatCompactCurrency(seriesMax, currency, hidden)
-                        }"
-                    } else {
-                        "Period: ${uiState.selectedRange.label} · ${currency.code}"
-                    },
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (seriesMin != null && seriesMax != null && uiState.chartSeries.size >= 2) {
+                            "Range: ${
+                                Formatters.formatCompactCurrency(seriesMin, currency, hidden)
+                            } – ${
+                                Formatters.formatCompactCurrency(seriesMax, currency, hidden)
+                            }"
+                        } else {
+                            "Period: ${uiState.selectedRange.label} · ${currency.code}"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (!uiState.selectedRange.isEphemeralLive && uiState.holdings.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val benchActive = uiState.showBenchmarkOverlay
+                        val benchPct = uiState.portfolioStats.benchmarkReturnPercent
+                        val chipText = if (benchActive && benchPct != null) {
+                            "S&P 500 ${Formatters.formatPercent(benchPct)}"
+                        } else {
+                            "vs S&P 500"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (benchActive) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                )
+                                .clickable(onClick = onToggleBenchmarkOverlay)
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = chipText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = if (benchActive) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (benchActive) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
@@ -341,7 +382,9 @@ fun DashboardScreen(
                     height = 208.dp,
                     showConfidenceBand = false,
                     showLivePulse = uiState.selectedRange == TimeRange.LIVE,
-                    animationKey = uiState.selectedRange,
+                    showBaseline = true,
+                    benchmarkPoints = uiState.benchmarkSeries,
+                    animationKey = "${uiState.selectedRange.name}_${uiState.showBenchmarkOverlay}",
                     onScrubPointChanged = { scrubbedPoint = it }
                 )
 
@@ -357,10 +400,18 @@ fun DashboardScreen(
             }
         }
 
-        // Portfolio Statistics Bento Grid
+        // Portfolio Statistics Bento Grid (aligned Today's Change, Unrealized P&L, Top Mover & Laggard)
         item {
             val stats = uiState.portfolioStats
             val dailyColor = if (stats.dailyChangeDisplay >= -0.004) extended.positive else extended.negative
+            val rangeLabel = uiState.selectedRange.label
+            val mover = stats.topMover
+            val laggard = stats.laggard
+            val moverPct = mover?.periodChangePercent ?: 0.0
+            val laggardPct = laggard?.periodChangePercent ?: 0.0
+            val pnlPct = stats.totalUnrealizedGainPercent
+            val pnlColor = if (stats.totalUnrealizedGainDisplay >= -0.004) extended.positive else extended.negative
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -378,10 +429,44 @@ fun DashboardScreen(
                         subtextColor = dailyColor,
                         modifier = Modifier.weight(1f)
                     )
+                    if (pnlPct != null) {
+                        MetricTile(
+                            label = "Unrealized P&L",
+                            value = Formatters.formatCurrency(
+                                stats.totalUnrealizedGainDisplay,
+                                currency,
+                                hidden = hidden,
+                                signed = true
+                            ),
+                            subtext = Formatters.formatPercent(pnlPct),
+                            subtextColor = pnlColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        MetricTile(
+                            label = "Unrealized P&L",
+                            value = "—",
+                            subtext = "Set avg cost in Profile",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     MetricTile(
-                        label = "Weighted Avg CAGR",
-                        value = Formatters.formatAnnualRate(stats.weightedExpectedCagr),
-                        subtext = "Projected / yr",
+                        label = "Top Mover ($rangeLabel)",
+                        value = mover?.holding?.symbol ?: "—",
+                        subtext = mover?.let { Formatters.formatPercent(it.periodChangePercent) } ?: "No holdings",
+                        subtextColor = if (moverPct >= -0.004) extended.positive else extended.negative,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Laggard ($rangeLabel)",
+                        value = laggard?.holding?.symbol ?: "—",
+                        subtext = laggard?.let { Formatters.formatPercent(it.periodChangePercent) } ?: "No holdings",
+                        subtextColor = if (laggardPct >= -0.004) extended.positive else extended.negative,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -389,12 +474,10 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val top = stats.topPerformer
                     MetricTile(
-                        label = "Top Mover",
-                        value = top?.holding?.symbol ?: "—",
-                        subtext = top?.let { Formatters.formatPercent(it.dayChangePercent) } ?: "No holdings",
-                        subtextColor = if ((top?.dayChangePercent ?: 0.0) >= 0.0) extended.positive else extended.negative,
+                        label = "Weighted Avg CAGR",
+                        value = Formatters.formatAnnualRate(stats.weightedExpectedCagr),
+                        subtext = "Projected / yr",
                         modifier = Modifier.weight(1f)
                     )
                     MetricTile(
@@ -411,21 +494,127 @@ fun DashboardScreen(
             }
         }
 
-        // Allocation Breakdown Bar
+        // Allocation Breakdown Bar (with optional Target Allocation & Rebalance Drift)
         if (uiState.portfolioStats.allocations.isNotEmpty()) {
             item {
                 SleekCard {
-                    Text(
-                        text = "Asset Allocation",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Asset Allocation",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (prefs.targetAllocationEnabled) {
+                            Text(
+                                text = "Actual / Target · Drift",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(14.dp))
                     AllocationSegmentedBar(
                         allocations = uiState.portfolioStats.allocations,
                         currency = currency,
                         hideBalances = hidden
                     )
+                }
+            }
+        }
+
+        // Cash Flow & Upcoming Vesting Timeline Card
+        val annualPassive = uiState.portfolioStats.estimatedAnnualPassiveIncomeDisplay
+        val upcomingVests = uiState.portfolioStats.upcomingVests
+        if (annualPassive > 0.0 || upcomingVests.isNotEmpty()) {
+            item {
+                SleekCard {
+                    Text(
+                        text = "Cash Flow & Vesting",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (annualPassive > 0.0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Est. Passive Yield (Cash & Fixed)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "~${
+                                        Formatters.formatCurrency(annualPassive / 12.0, currency, hidden)
+                                    } / mo average",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "${Formatters.formatCurrency(annualPassive, currency, hidden)}/yr",
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = extended.positive
+                            )
+                        }
+                    }
+
+                    if (annualPassive > 0.0 && upcomingVests.isNotEmpty()) {
+                        HorizontalDivider(
+                            color = extended.cardBorder.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        )
+                    }
+
+                    if (upcomingVests.isNotEmpty()) {
+                        Text(
+                            text = "UPCOMING EQUITY VESTING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        upcomingVests.take(4).forEachIndexed { idx, vest ->
+                            val vestDate = LocalDate.ofEpochDay(vest.vestingEpochDay).format(vestDateFmt)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${vest.symbol} · $vestDate",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${Formatters.formatQuantity(vest.netShares)} net shares (${(vest.taxWithholdingPercent * 100).toInt()}% tax)",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = Formatters.formatCurrency(vest.estimatedValueDisplay, currency, hidden),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (idx < minOf(upcomingVests.size, 4) - 1) {
+                                HorizontalDivider(color = extended.cardBorder.copy(alpha = 0.45f))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -765,6 +954,7 @@ private fun AssetPerformanceDetailSheetContent(
                 height = 186.dp,
                 showConfidenceBand = false,
                 showLivePulse = detail.selectedRange == TimeRange.LIVE,
+                showBaseline = true,
                 animationKey = "${holding.id}_${detail.selectedRange.name}",
                 onScrubPointChanged = { scrubbedPoint = it }
             )
@@ -968,6 +1158,33 @@ private fun AssetPerformanceDetailSheetContent(
                     subtext = holding.rateSource,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            if (valuation.costBasisDisplay > 0.0 && valuation.unrealizedGainPercent != null) {
+                val pnlColor = if (valuation.unrealizedGainDisplay >= -0.004) extended.positive else extended.negative
+                val avgCostDisplay = holding.averageCostUsd * detail.fxRateFromUsd
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricTile(
+                        label = "Cost Basis",
+                        value = Formatters.formatCurrency(valuation.costBasisDisplay, currency, hidden),
+                        subtext = "Avg ${Formatters.formatCurrency(avgCostDisplay, currency, hidden = false)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        label = "Unrealized P&L",
+                        value = Formatters.formatCurrency(
+                            valuation.unrealizedGainDisplay,
+                            currency,
+                            hidden = hidden,
+                            signed = true
+                        ),
+                        subtext = Formatters.formatPercent(valuation.unrealizedGainPercent),
+                        subtextColor = pnlColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             if (holding.isUnvestedEquity && holding.vestingEpochDay != null) {
                 val vestStr = LocalDate.ofEpochDay(holding.vestingEpochDay).format(vestDateFmt)

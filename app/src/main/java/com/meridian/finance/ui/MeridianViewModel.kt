@@ -1,5 +1,6 @@
 package com.meridian.finance.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -7,6 +8,8 @@ import com.meridian.finance.data.local.PreferencesRepository
 import com.meridian.finance.data.repository.EodSyncResult
 import com.meridian.finance.data.repository.PortfolioRepository
 import com.meridian.finance.domain.calculator.PortfolioCalculator
+import com.meridian.finance.domain.csv.CsvImportResult
+import com.meridian.finance.domain.csv.PortfolioCsvCodec
 import com.meridian.finance.domain.model.AccentPalette
 import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
@@ -15,6 +18,8 @@ import com.meridian.finance.domain.model.AssetValuation
 import com.meridian.finance.domain.model.ChartPoint
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
+import com.meridian.finance.domain.model.DailyCloseRecord
+import com.meridian.finance.domain.model.DailyFxRecord
 import com.meridian.finance.domain.model.ForecastHorizon
 import com.meridian.finance.domain.model.ForecastSummary
 import com.meridian.finance.domain.model.PortfolioStats
@@ -25,9 +30,13 @@ import com.meridian.finance.domain.model.TickerSuggestion
 import com.meridian.finance.domain.model.TimeRange
 import com.meridian.finance.domain.model.UserPreferences
 import com.meridian.finance.security.CipherInitResult
+import com.meridian.finance.security.DeviceSecurityInspector
+import com.meridian.finance.security.SecurityTelemetrySnapshot
 import com.meridian.finance.security.UnlockOutcome
 import com.meridian.finance.security.VaultSessionManager
 import com.meridian.finance.security.VaultSessionState
+import com.meridian.finance.widget.MeridianWidgetStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,9 +45,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import javax.crypto.Cipher
@@ -49,7 +60,9 @@ data class MeridianUiState(
     val valuations: List<AssetValuation> = emptyList(),
     val selectedRange: TimeRange = TimeRange.M1,
     val selectedClassFilter: AssetClass? = null,
+    val showBenchmarkOverlay: Boolean = false,
     val chartSeries: List<ChartPoint> = emptyList(),
+    val benchmarkSeries: List<ChartPoint> = emptyList(),
     val portfolioStats: PortfolioStats = PortfolioStats(
         totalValueDisplay = 0.0,
         periodChangeDisplay = 0.0,
@@ -131,7 +144,8 @@ private data class SelectionInputs(
     val range: TimeRange,
     val classFilter: AssetClass?,
     val horizon: ForecastHorizon,
-    val monthlyContribution: Double
+    val monthlyContribution: Double,
+    val showBenchmark: Boolean
 )
 
 private data class ActivityFlags(
@@ -140,18 +154,34 @@ private data class ActivityFlags(
     val statusMessage: String?
 )
 
+private data class StoredHistoryBundle(
+    val eodBySymbol: Map<String, List<DailyCloseRecord>>,
+    val fxByCurrency: Map<String, List<DailyFxRecord>>
+)
+
 class MeridianViewModel(
+    private val appContext: Context,
     private val repository: PortfolioRepository,
     private val preferencesRepository: PreferencesRepository,
-    private val vaultSessionManager: VaultSessionManager
+    private val vaultSessionManager: VaultSessionManager,
+    private val deviceSecurityInspector: DeviceSecurityInspector
 ) : ViewModel() {
 
     val vaultState: StateFlow<VaultSessionState> = vaultSessionManager.sessionState
+
+    val securityTelemetry: StateFlow<SecurityTelemetrySnapshot> = vaultState
+        .map { state -> deviceSecurityInspector.inspect(state) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = deviceSecurityInspector.inspect(vaultState.value)
+        )
 
     private val selectedRange = MutableStateFlow(TimeRange.M1)
     private val selectedClassFilter = MutableStateFlow<AssetClass?>(null)
     private val forecastHorizon = MutableStateFlow(ForecastHorizon.Y5)
     private val monthlyContribution = MutableStateFlow(0.0)
+    private val showBenchmarkOverlay = MutableStateFlow(false)
 
     private val detailHoldingId = MutableStateFlow<Long?>(null)
     private val detailTimeRange = MutableStateFlow(TimeRange.M1)
@@ -172,9 +202,10 @@ class MeridianViewModel(
         selectedRange,
         selectedClassFilter,
         forecastHorizon,
-        monthlyContribution
-    ) { range, filter, horizon, contrib ->
-        SelectionInputs(range, filter, horizon, contrib)
+        monthlyContribution,
+        showBenchmarkOverlay
+    ) { range, filter, horizon, contrib, showBench ->
+        SelectionInputs(range, filter, horizon, contrib, showBench)
     }
 
     private val activityFlow = combine(
@@ -183,6 +214,13 @@ class MeridianViewModel(
         statusMessage
     ) { live, eod, msg ->
         ActivityFlags(live, eod, msg)
+    }
+
+    private val historyFlow = combine(
+        repository.eodSnapshotsBySymbol,
+        repository.fxSnapshotsByCurrency
+    ) { eod, fx ->
+        StoredHistoryBundle(eod, fx)
     }
 
     private val fxMetaFlow = combine(
@@ -205,13 +243,19 @@ class MeridianViewModel(
     val uiState: StateFlow<MeridianUiState> = combine(
         preferencesRepository.preferences,
         repository.holdings,
-        repository.eodSnapshotsBySymbol,
+        historyFlow,
         liveMarketFlow,
         combine(selectionFlow, activityFlow) { sel, act -> Pair(sel, act) }
-    ) { prefs, holdings, eodMap, live, selAndAct ->
+    ) { prefs, holdings, history, live, selAndAct ->
         val (sel, act) = selAndAct
+        val eodMap = history.eodBySymbol
         val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
         val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
+        val activeFxHistory = if (prefs.convertToTargetCurrency) {
+            history.fxByCurrency[prefs.targetCurrency.code].orEmpty()
+        } else {
+            emptyList()
+        }
         val now = Instant.now()
         val excludedDashboardCount = holdings.count { !it.includeInDashboard }
 
@@ -219,7 +263,10 @@ class MeridianViewModel(
             holdings = holdings,
             liveQuotes = live.quotes,
             fxRateFromUsd = activeFxRate,
-            filterForDashboard = true
+            filterForDashboard = true,
+            eodHistoryBySymbol = eodMap,
+            range = sel.range,
+            now = now
         )
         val series = PortfolioCalculator.buildHistoricalSeries(
             holdings = holdings,
@@ -229,12 +276,35 @@ class MeridianViewModel(
             range = sel.range,
             fxRateFromUsd = activeFxRate,
             now = now,
-            filterForDashboard = true
+            filterForDashboard = true,
+            fxHistory = activeFxHistory
         )
+
+        val benchmarkSource = eodMap[PortfolioRepository.BENCHMARK_SP500_SYMBOL]
+            ?: eodMap["VOO"]
+            ?: emptyList()
+        val (benchmarkSeries, benchmarkReturnPct) = if (sel.showBenchmark && !sel.range.isEphemeralLive) {
+            PortfolioCalculator.buildBenchmarkOverlaySeries(
+                portfolioSeries = series,
+                benchmarkRecords = benchmarkSource,
+                range = sel.range,
+                fxRateFromUsd = activeFxRate,
+                fxHistory = activeFxHistory
+            )
+        } else {
+            emptyList<ChartPoint>() to null
+        }
+
         val stats = PortfolioCalculator.buildPortfolioStats(
             valuations = valuations,
             chartSeries = series,
-            excludedDashboardCount = excludedDashboardCount
+            excludedDashboardCount = excludedDashboardCount,
+            allHoldings = holdings,
+            liveQuotes = live.quotes,
+            fxRateFromUsd = activeFxRate,
+            targetAllocationEnabled = prefs.targetAllocationEnabled,
+            targetAllocations = prefs.targetAllocations,
+            benchmarkReturnPercent = benchmarkReturnPct
         )
         val forecast = PortfolioCalculator.buildForecast(
             holdings = holdings,
@@ -254,7 +324,9 @@ class MeridianViewModel(
             valuations = valuations,
             selectedRange = sel.range,
             selectedClassFilter = sel.classFilter,
+            showBenchmarkOverlay = sel.showBenchmark,
             chartSeries = series,
+            benchmarkSeries = benchmarkSeries,
             portfolioStats = stats,
             forecastHorizon = sel.horizon,
             monthlyContributionDisplay = sel.monthlyContribution,
@@ -278,19 +350,29 @@ class MeridianViewModel(
         combine(detailHoldingId, detailTimeRange) { id, range -> Pair(id, range) },
         preferencesRepository.preferences,
         repository.holdings,
-        repository.eodSnapshotsBySymbol,
+        historyFlow,
         liveMarketFlow
-    ) { selection, prefs, holdings, eodMap, live ->
+    ) { selection, prefs, holdings, history, live ->
         val (holdingId, range) = selection
         if (holdingId == null) return@combine null
         val holding = holdings.firstOrNull { it.id == holdingId } ?: return@combine null
+        val eodMap = history.eodBySymbol
         val targetRate = live.fxRates[prefs.targetCurrency.code] ?: prefs.targetCurrency.fallbackRateFromUsd
         val activeFxRate = if (prefs.convertToTargetCurrency) targetRate else 1.0
+        val activeFxHistory = if (prefs.convertToTargetCurrency) {
+            history.fxByCurrency[prefs.targetCurrency.code].orEmpty()
+        } else {
+            emptyList()
+        }
+        val now = Instant.now()
         val allValuations = PortfolioCalculator.buildValuations(
             holdings = holdings,
             liveQuotes = live.quotes,
             fxRateFromUsd = activeFxRate,
-            filterForDashboard = false
+            filterForDashboard = false,
+            eodHistoryBySymbol = eodMap,
+            range = range,
+            now = now
         )
         val valuation = allValuations.firstOrNull { it.holding.id == holdingId } ?: return@combine null
         val series = PortfolioCalculator.buildSingleAssetHistoricalSeries(
@@ -300,7 +382,8 @@ class MeridianViewModel(
             intradayBySymbol = live.intraday,
             range = range,
             fxRateFromUsd = activeFxRate,
-            now = Instant.now()
+            now = now,
+            fxHistory = activeFxHistory
         )
         val firstVal = series.firstOrNull()?.value ?: valuation.totalValueDisplay
         val lastVal = series.lastOrNull()?.value ?: valuation.totalValueDisplay
@@ -374,6 +457,22 @@ class MeridianViewModel(
                 }
             }
         }
+        // Keep the Glance Home Screen Widget synchronized while enforcing strict masking when
+        // Vault Encryption or Hide Balances is active.
+        viewModelScope.launch {
+            combine(uiState, vaultState) { state, vault -> Pair(state, vault) }.collect { (state, vault) ->
+                MeridianWidgetStore.saveAndRefresh(
+                    context = appContext,
+                    totalValueDisplay = state.portfolioStats.totalValueDisplay,
+                    dailyChangeDisplay = state.portfolioStats.dailyChangeDisplay,
+                    dailyChangePercent = state.portfolioStats.dailyChangePercent,
+                    currency = state.activeCurrency,
+                    encryptionEnabled = vault.config.encryptionEnabled,
+                    hideBalances = state.preferences.hideBalances,
+                    hasHoldings = state.holdings.isNotEmpty()
+                )
+            }
+        }
         startLiveAutoRefreshLoop()
     }
 
@@ -403,6 +502,10 @@ class MeridianViewModel(
 
     fun selectClassFilter(assetClass: AssetClass?) {
         selectedClassFilter.value = assetClass
+    }
+
+    fun toggleBenchmarkOverlay() {
+        showBenchmarkOverlay.value = !showBenchmarkOverlay.value
     }
 
     fun selectForecastHorizon(horizon: ForecastHorizon) {
@@ -504,6 +607,7 @@ class MeridianViewModel(
         viewModelScope.launch {
             preferencesRepository.setTargetCurrency(currency)
             refreshLiveQuotes()
+            runCatching { repository.syncHistoricalFxForCurrency(currency.code) }
         }
     }
 
@@ -565,6 +669,58 @@ class MeridianViewModel(
 
     fun setCryptoHalvingConfig(config: CryptoHalvingConfig) {
         viewModelScope.launch { preferencesRepository.setCryptoHalvingConfig(config) }
+    }
+
+    fun setTargetAllocationEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setTargetAllocationEnabled(enabled) }
+    }
+
+    fun setTargetAllocations(targets: Map<AssetClass, Double>) {
+        viewModelScope.launch {
+            preferencesRepository.setTargetAllocations(targets)
+            showStatus("Target allocation saved")
+        }
+    }
+
+    fun exportPortfolioCsv(onResult: (Result<String>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val snapshotHoldings = repository.getHoldingsSnapshot()
+                withContext(Dispatchers.Default) {
+                    PortfolioCsvCodec.exportCsv(snapshotHoldings)
+                }
+            }
+            onResult(result)
+        }
+    }
+
+    fun importPortfolioCsv(
+        rawCsv: String,
+        replaceExisting: Boolean,
+        onResult: (Result<CsvImportResult>) -> Unit
+    ) {
+        viewModelScope.launch {
+            isSyncingEod.value = true
+            val result = runCatching {
+                val parsed = withContext(Dispatchers.Default) {
+                    PortfolioCsvCodec.importCsv(rawCsv)
+                }
+                if (parsed.holdings.isNotEmpty()) {
+                    repository.restoreHoldingsFromBackup(
+                        restoredHoldings = parsed.holdings,
+                        replaceExisting = replaceExisting
+                    )
+                }
+                parsed
+            }
+            isSyncingEod.value = false
+            result.onSuccess { parsed ->
+                val verb = if (replaceExisting) "Imported" else "Merged"
+                val skipNote = if (parsed.skippedRows > 0) " (${parsed.skippedRows} skipped)" else ""
+                showStatus("$verb ${parsed.holdings.size} holdings from CSV$skipNote")
+            }
+            onResult(result)
+        }
     }
 
     fun onTickerQueryChanged(query: String, assetClass: AssetClass) {
@@ -805,13 +961,21 @@ class MeridianViewModel(
 
     companion object {
         fun factory(
+            appContext: Context,
             repository: PortfolioRepository,
             preferencesRepository: PreferencesRepository,
-            vaultSessionManager: VaultSessionManager
+            vaultSessionManager: VaultSessionManager,
+            deviceSecurityInspector: DeviceSecurityInspector
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return MeridianViewModel(repository, preferencesRepository, vaultSessionManager) as T
+                return MeridianViewModel(
+                    appContext = appContext.applicationContext,
+                    repository = repository,
+                    preferencesRepository = preferencesRepository,
+                    vaultSessionManager = vaultSessionManager,
+                    deviceSecurityInspector = deviceSecurityInspector
+                ) as T
             }
         }
     }

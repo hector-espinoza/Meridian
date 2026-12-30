@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.meridian.finance.domain.model.AccentPalette
+import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.CryptoHalvingConfig
 import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.ThemeMode
@@ -49,6 +50,10 @@ class PreferencesRepository(private val context: Context) {
         val CRYPTO_HALVING_PEAK_YEARS = doublePreferencesKey("crypto_halving_peak_years")
         val CRYPTO_HALVING_DRAWDOWN_PCT = doublePreferencesKey("crypto_halving_drawdown_pct")
         val CRYPTO_HALVING_FLOOR_YEARS = doublePreferencesKey("crypto_halving_floor_years")
+
+        val TARGET_ALLOCATION_ENABLED = booleanPreferencesKey("target_allocation_enabled")
+        fun targetAllocationKey(assetClass: AssetClass) =
+            doublePreferencesKey("target_alloc_${assetClass.name}")
     }
 
     val preferences: Flow<UserPreferences> = context.meridianDataStore.data.map { prefs ->
@@ -64,6 +69,11 @@ class PreferencesRepository(private val context: Context) {
             drawdownPercent = (prefs[Keys.CRYPTO_HALVING_DRAWDOWN_PCT] ?: 0.50).coerceIn(0.05, 0.95),
             floorHoldYears = (prefs[Keys.CRYPTO_HALVING_FLOOR_YEARS] ?: 3.0).coerceIn(0.25, 8.0)
         )
+        val targetAllocations = AssetClass.entries.associateWith { ac ->
+            (prefs[Keys.targetAllocationKey(ac)]
+                ?: UserPreferences.DEFAULT_TARGET_ALLOCATIONS[ac]
+                ?: 0.0).coerceIn(0.0, 100.0)
+        }
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]
                 ?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } }
@@ -81,7 +91,9 @@ class PreferencesRepository(private val context: Context) {
             lastEodSyncMarketDate = prefs[Keys.LAST_EOD_SYNC_MARKET_DATE] ?: "",
             equityMeanReversionEnabled = prefs[Keys.EQUITY_MEAN_REVERSION] ?: true,
             realEstateStabilizationEnabled = prefs[Keys.REAL_ESTATE_STABILIZATION] ?: true,
-            cryptoHalvingConfig = halving
+            cryptoHalvingConfig = halving,
+            targetAllocationEnabled = prefs[Keys.TARGET_ALLOCATION_ENABLED] ?: false,
+            targetAllocations = targetAllocations
         )
     }
 
@@ -138,6 +150,18 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setTargetAllocationEnabled(enabled: Boolean) {
+        context.meridianDataStore.edit { it[Keys.TARGET_ALLOCATION_ENABLED] = enabled }
+    }
+
+    suspend fun setTargetAllocations(targets: Map<AssetClass, Double>) {
+        context.meridianDataStore.edit { prefs ->
+            AssetClass.entries.forEach { ac ->
+                prefs[Keys.targetAllocationKey(ac)] = (targets[ac] ?: 0.0).coerceIn(0.0, 100.0)
+            }
+        }
+    }
+
     suspend fun restoreFromBackup(restored: UserPreferences) {
         context.meridianDataStore.edit {
             it[Keys.THEME_MODE] = restored.themeMode.name
@@ -156,6 +180,13 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.CRYPTO_HALVING_PEAK_YEARS] = cfg.peakHoldYears.coerceIn(0.25, 5.0)
             it[Keys.CRYPTO_HALVING_DRAWDOWN_PCT] = cfg.drawdownPercent.coerceIn(0.05, 0.95)
             it[Keys.CRYPTO_HALVING_FLOOR_YEARS] = cfg.floorHoldYears.coerceIn(0.25, 8.0)
+            it[Keys.TARGET_ALLOCATION_ENABLED] = restored.targetAllocationEnabled
+            AssetClass.entries.forEach { ac ->
+                val w = restored.targetAllocations[ac]
+                    ?: UserPreferences.DEFAULT_TARGET_ALLOCATIONS[ac]
+                    ?: 0.0
+                it[Keys.targetAllocationKey(ac)] = w.coerceIn(0.0, 100.0)
+            }
             it[Keys.SAMPLE_BANNER_DISMISSED] = true
         }
     }

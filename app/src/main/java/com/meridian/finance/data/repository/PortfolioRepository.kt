@@ -1,6 +1,7 @@
 package com.meridian.finance.data.repository
 
 import com.meridian.finance.data.local.AssetEntity
+import com.meridian.finance.data.local.DailyFxSnapshotEntity
 import com.meridian.finance.data.local.DailyMarketSnapshotEntity
 import com.meridian.finance.data.local.MeridianDao
 import com.meridian.finance.data.local.MeridianDatabase
@@ -11,6 +12,7 @@ import com.meridian.finance.domain.model.AssetClass
 import com.meridian.finance.domain.model.AssetHolding
 import com.meridian.finance.domain.model.AssetLookupResult
 import com.meridian.finance.domain.model.DailyCloseRecord
+import com.meridian.finance.domain.model.DailyFxRecord
 import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.TickerSuggestion
@@ -20,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -53,6 +56,13 @@ class PortfolioRepository(
         activeDatabase.flatMapLatest { db ->
             db?.meridianDao()?.observeAllSnapshots()?.map { list ->
                 list.map { it.toDomain() }.groupBy { it.symbol.uppercase(Locale.US) }
+            } ?: flowOf(emptyMap())
+        }
+
+    val fxSnapshotsByCurrency: Flow<Map<String, List<DailyFxRecord>>> =
+        activeDatabase.flatMapLatest { db ->
+            db?.meridianDao()?.observeAllFxSnapshots()?.map { list ->
+                list.map { it.toDomain() }.groupBy { it.currencyCode.uppercase(Locale.US) }
             } ?: flowOf(emptyMap())
         }
 
@@ -136,11 +146,14 @@ class PortfolioRepository(
         val dao = currentDao() ?: return
         dao.deleteAllAssets()
         dao.clearAllSnapshots()
+        dao.clearAllFxSnapshots()
         liveStore.clearLiveData()
     }
 
     suspend fun clearEodCacheOnly() {
-        currentDao()?.clearAllSnapshots()
+        val dao = currentDao() ?: return
+        dao.clearAllSnapshots()
+        dao.clearAllFxSnapshots()
     }
 
     /**
@@ -176,13 +189,49 @@ class PortfolioRepository(
     }
 
     /**
+     * Syncs closed-market daily FX rates for [currencyCode] (e.g., MXN, EUR) so historical
+     * 1Y/5Y/MAX charts reflect historical exchange rates rather than applying today's spot FX.
+     */
+    suspend fun syncHistoricalFxForCurrency(
+        currencyCode: String,
+        forceFullHistory: Boolean = false
+    ) {
+        val dao = currentDao() ?: return
+        val code = currencyCode.trim().uppercase(Locale.US)
+        if (code == "USD" || code.isBlank()) return
+        val lastClosedEpochDay = PortfolioCalculator.lastCompletedMarketDay(Instant.now()).toEpochDay()
+        val existingLatest = dao.getLatestFxEpochDay(code)
+        val gapDays = if (existingLatest != null) (lastClosedEpochDay - existingLatest).coerceAtLeast(0L) else 0L
+        if (!forceFullHistory && existingLatest != null && gapDays == 0L) return
+        val range = selectBackfillRange(
+            gapDays = gapDays,
+            hasExistingHistory = existingLatest != null,
+            forceFullHistory = forceFullHistory
+        )
+        val records = apiClient.fetchHistoricalFxRates(currencyCode = code, range = range)
+        if (records.isNotEmpty()) {
+            dao.upsertFxSnapshots(
+                records.map {
+                    DailyFxSnapshotEntity(
+                        currencyCode = it.currencyCode,
+                        epochDay = it.epochDay,
+                        rateFromUsd = it.rateFromUsd
+                    )
+                }
+            )
+        }
+    }
+
+    /**
      * Updates the local Room database (plaintext or unlocked SQLCipher vault) with strictly
-     * closed-market EOD candles. Automatically selects a historical catch-up window sized to
+     * closed-market EOD candles, the S&P 500 benchmark (`^GSPC`), and historical daily FX rates
+     * for the active target currency. Automatically selects a historical catch-up window sized to
      * cover multi-week or multi-month absences (e.g., 30+ days without opening the app).
      */
     suspend fun syncClosedMarketEodSnapshots(forceFullHistory: Boolean = false): EodSyncResult = coroutineScope {
         val dao = currentDao() ?: return@coroutineScope EodSyncResult(synced = false)
         val currentAssets = dao.getAssetsOnce().map { it.toDomain() }
+        val prefs = preferencesRepository.preferences.first()
         val marketSymbols = currentAssets
             .filter { it.assetClass.isMarketTracked }
             .map { it.symbol.uppercase(Locale.US) }
@@ -191,7 +240,35 @@ class PortfolioRepository(
         val lastClosedDate = PortfolioCalculator.lastCompletedMarketDay(Instant.now())
         val lastClosedEpochDay = lastClosedDate.toEpochDay()
 
+        // Always sync historical FX for the user's configured target currency + S&P 500 benchmark
+        val fxJob = async {
+            runCatching {
+                syncHistoricalFxForCurrency(prefs.targetCurrency.code, forceFullHistory = forceFullHistory)
+            }
+        }
+        val benchmarkJob = async {
+            runCatching {
+                val existingLatest = dao.getLatestEpochDayForSymbol(BENCHMARK_SP500_SYMBOL)
+                val gapDays = if (existingLatest != null) (lastClosedEpochDay - existingLatest).coerceAtLeast(0L) else 0L
+                val range = selectBackfillRange(gapDays, existingLatest != null, forceFullHistory)
+                val records = apiClient.fetchClosedEodHistory(BENCHMARK_SP500_SYMBOL, range = range)
+                if (records.isNotEmpty()) {
+                    dao.upsertSnapshots(
+                        records.map {
+                            DailyMarketSnapshotEntity(
+                                symbol = BENCHMARK_SP500_SYMBOL,
+                                epochDay = it.epochDay,
+                                closePriceUsd = it.closePriceUsd
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
         if (marketSymbols.isEmpty()) {
+            fxJob.await()
+            benchmarkJob.await()
             preferencesRepository.recordEodSync(System.currentTimeMillis(), lastClosedDate.toString())
             return@coroutineScope EodSyncResult(synced = true)
         }
@@ -242,6 +319,8 @@ class PortfolioRepository(
         }
 
         val counts = jobs.awaitAll()
+        fxJob.await()
+        benchmarkJob.await()
         val anySynced = counts.any { it >= 0 }
         val totalNewRecords = counts.filter { it > 0 }.sum()
         if (anySynced) {
@@ -298,7 +377,8 @@ class PortfolioRepository(
                 manualUnitPriceUsd = 540.0,
                 lastClosePriceUsd = 540.0,
                 lastCloseEpochDay = lastClosedDay,
-                createdAtEpochMs = nowMs
+                createdAtEpochMs = nowMs,
+                averageCostUsd = 448.50
             ),
             AssetEntity(
                 symbol = "AAPL",
@@ -310,7 +390,8 @@ class PortfolioRepository(
                 manualUnitPriceUsd = 228.0,
                 lastClosePriceUsd = 228.0,
                 lastCloseEpochDay = lastClosedDay,
-                createdAtEpochMs = nowMs + 1
+                createdAtEpochMs = nowMs + 1,
+                averageCostUsd = 186.25
             ),
             AssetEntity(
                 symbol = "MSFT",
@@ -322,7 +403,8 @@ class PortfolioRepository(
                 manualUnitPriceUsd = 426.0,
                 lastClosePriceUsd = 426.0,
                 lastCloseEpochDay = lastClosedDay,
-                createdAtEpochMs = nowMs + 2
+                createdAtEpochMs = nowMs + 2,
+                averageCostUsd = 364.00
             ),
             AssetEntity(
                 symbol = "BTC-USD",
@@ -334,7 +416,8 @@ class PortfolioRepository(
                 manualUnitPriceUsd = 91500.0,
                 lastClosePriceUsd = 91500.0,
                 lastCloseEpochDay = lastClosedDay,
-                createdAtEpochMs = nowMs + 3
+                createdAtEpochMs = nowMs + 3,
+                averageCostUsd = 68400.0
             ),
             AssetEntity(
                 symbol = "HYSA",
@@ -346,7 +429,8 @@ class PortfolioRepository(
                 manualUnitPriceUsd = 1.0,
                 lastClosePriceUsd = 1.0,
                 lastCloseEpochDay = lastClosedDay,
-                createdAtEpochMs = nowMs + 4
+                createdAtEpochMs = nowMs + 4,
+                averageCostUsd = 1.0
             ),
             AssetEntity(
                 symbol = "TBILL",
@@ -358,7 +442,8 @@ class PortfolioRepository(
                 manualUnitPriceUsd = 1.0,
                 lastClosePriceUsd = 1.0,
                 lastCloseEpochDay = lastClosedDay,
-                createdAtEpochMs = nowMs + 5
+                createdAtEpochMs = nowMs + 5,
+                averageCostUsd = 1.0
             )
         )
 
@@ -399,12 +484,28 @@ class PortfolioRepository(
                 )
             }
         }
+        // Seed baseline S&P 500 benchmark fallback for offline/sample mode
+        for (daysAgo in totalDays downTo 0 step 5) {
+            val date = lastClosed.minusDays(daysAgo.toLong())
+            val yearsAgo = daysAgo / 365.25
+            val trendPrice = 5900.0 / (1.0 + 0.112).pow(yearsAgo)
+            val wave = 1.0 + 0.035 * sin(daysAgo * 0.052) * (if (daysAgo == 0) 0.0 else 1.0)
+            snapshots.add(
+                DailyMarketSnapshotEntity(
+                    symbol = BENCHMARK_SP500_SYMBOL,
+                    epochDay = date.toEpochDay(),
+                    closePriceUsd = (trendPrice * wave).coerceAtLeast(1.0)
+                )
+            )
+        }
         if (snapshots.isNotEmpty()) {
             dao.upsertSnapshots(snapshots)
         }
     }
 
     companion object {
+        const val BENCHMARK_SP500_SYMBOL = "^GSPC"
+
         /**
          * Selects the minimal Yahoo Finance historical bar window that cleanly covers any gap
          * (e.g., 30 days, 90 days, or multi-year absences while the encrypted vault was locked).

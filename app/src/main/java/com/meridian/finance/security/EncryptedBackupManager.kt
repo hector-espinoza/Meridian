@@ -43,7 +43,8 @@ data class BackupHoldingDto(
     val employerMatchMonthlyUsd: Double = 0.0,
     val isRoth401k: Boolean = false,
     val apply401kEarlyWithdrawalPenalty: Boolean = false,
-    val earlyWithdrawalPenaltyPercent: Double = 0.10
+    val earlyWithdrawalPenaltyPercent: Double = 0.10,
+    val averageCostUsd: Double = 0.0
 )
 
 @Serializable
@@ -66,7 +67,9 @@ data class BackupSettingsDto(
     val cryptoHalvingMultiplier: Double = 3.0,
     val cryptoHalvingPeakYears: Double = 1.0,
     val cryptoHalvingDrawdownPct: Double = 0.50,
-    val cryptoHalvingFloorYears: Double = 3.0
+    val cryptoHalvingFloorYears: Double = 3.0,
+    val targetAllocationEnabled: Boolean = false,
+    val targetAllocations: Map<String, Double> = emptyMap()
 )
 
 @Serializable
@@ -158,7 +161,8 @@ object EncryptedBackupManager {
                     employerMatchMonthlyUsd = if (h.isRetirement401k) h.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
                     isRoth401k = h.isRetirement401k && h.isRoth401k,
                     apply401kEarlyWithdrawalPenalty = h.isRetirement401k && h.apply401kEarlyWithdrawalPenalty,
-                    earlyWithdrawalPenaltyPercent = if (h.isRetirement401k) h.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10
+                    earlyWithdrawalPenaltyPercent = if (h.isRetirement401k) h.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10,
+                    averageCostUsd = h.averageCostUsd.coerceAtLeast(0.0)
                 )
             },
             settings = BackupSettingsDto(
@@ -175,7 +179,9 @@ object EncryptedBackupManager {
                 cryptoHalvingMultiplier = preferences.cryptoHalvingConfig.bullPeakMultiplier,
                 cryptoHalvingPeakYears = preferences.cryptoHalvingConfig.peakHoldYears,
                 cryptoHalvingDrawdownPct = preferences.cryptoHalvingConfig.drawdownPercent,
-                cryptoHalvingFloorYears = preferences.cryptoHalvingConfig.floorHoldYears
+                cryptoHalvingFloorYears = preferences.cryptoHalvingConfig.floorHoldYears,
+                targetAllocationEnabled = preferences.targetAllocationEnabled,
+                targetAllocations = preferences.targetAllocations.mapKeys { it.key.name }
             )
         )
 
@@ -307,8 +313,17 @@ object EncryptedBackupManager {
                         employerMatchMonthlyUsd = if (is401k) dto.employerMatchMonthlyUsd.coerceAtLeast(0.0) else 0.0,
                         isRoth401k = is401k && dto.isRoth401k,
                         apply401kEarlyWithdrawalPenalty = is401k && dto.apply401kEarlyWithdrawalPenalty,
-                        earlyWithdrawalPenaltyPercent = if (is401k) dto.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10
+                        earlyWithdrawalPenaltyPercent = if (is401k) dto.earlyWithdrawalPenaltyPercent.coerceIn(0.0, 0.90) else 0.10,
+                        averageCostUsd = dto.averageCostUsd.coerceAtLeast(0.0)
                     )
+                }
+
+                val restoredTargets = if (s.targetAllocations.isNotEmpty()) {
+                    AssetClass.entries.associateWith { ac ->
+                        (s.targetAllocations[ac.name] ?: 0.0).coerceIn(0.0, 100.0)
+                    }
+                } else {
+                    UserPreferences.DEFAULT_TARGET_ALLOCATIONS
                 }
 
                 val restoredPrefs = UserPreferences(
@@ -330,7 +345,9 @@ object EncryptedBackupManager {
                         peakHoldYears = s.cryptoHalvingPeakYears.coerceIn(0.25, 5.0),
                         drawdownPercent = s.cryptoHalvingDrawdownPct.coerceIn(0.05, 0.95),
                         floorHoldYears = s.cryptoHalvingFloorYears.coerceIn(0.25, 8.0)
-                    )
+                    ),
+                    targetAllocationEnabled = s.targetAllocationEnabled,
+                    targetAllocations = restoredTargets
                 )
 
                 RestoredBackupData(

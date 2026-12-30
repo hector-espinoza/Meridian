@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Meridian</string>
+    <string name="widget_portfolio_description">Glanceable Total Assets and daily change (automatically masked when Vault Encryption or Hide Balances is enabled)</string>
 </resources>

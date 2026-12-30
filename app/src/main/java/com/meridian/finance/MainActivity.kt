@@ -76,9 +76,11 @@ class MainActivity : FragmentActivity() {
         setContent {
             val viewModel: MeridianViewModel = viewModel(
                 factory = MeridianViewModel.factory(
+                    appContext = app,
                     repository = app.portfolioRepository,
                     preferencesRepository = app.preferencesRepository,
-                    vaultSessionManager = app.vaultSessionManager
+                    vaultSessionManager = app.vaultSessionManager,
+                    deviceSecurityInspector = app.deviceSecurityInspector
                 )
             )
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -86,6 +88,7 @@ class MainActivity : FragmentActivity() {
             val forecastDetailState by viewModel.forecastDetailState.collectAsStateWithLifecycle()
             val lookupState by viewModel.lookupState.collectAsStateWithLifecycle()
             val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
+            val securityTelemetry by viewModel.securityTelemetry.collectAsStateWithLifecycle()
 
             val isDark = when (uiState.preferences.themeMode) {
                 ThemeMode.DARK -> true
@@ -164,6 +167,7 @@ class MainActivity : FragmentActivity() {
                             forecastDetailState = forecastDetailState,
                             lookupState = lookupState,
                             vaultState = vaultState,
+                            securityTelemetry = securityTelemetry,
                             onRequestBiometricEnrollment = {
                                 launchBiometricEnrollment(
                                     activity = this@MainActivity,
@@ -249,6 +253,7 @@ private fun MeridianAppShell(
     forecastDetailState: com.meridian.finance.ui.ForecastDetailUiState?,
     lookupState: com.meridian.finance.ui.AssetLookupUiState,
     vaultState: VaultSessionState,
+    securityTelemetry: com.meridian.finance.security.SecurityTelemetrySnapshot,
     onRequestBiometricEnrollment: () -> Unit
 ) {
     var activeTab by rememberSaveable { mutableStateOf(MeridianTab.DASHBOARD) }
@@ -293,6 +298,7 @@ private fun MeridianAppShell(
                         onLockVaultNow = viewModel::lockVaultNow,
                         onSelectTimeRange = viewModel::selectTimeRange,
                         onSelectClassFilter = viewModel::selectClassFilter,
+                        onToggleBenchmarkOverlay = viewModel::toggleBenchmarkOverlay,
                         onToggleConvertCurrency = viewModel::setConvertToTargetCurrency,
                         onToggleHideBalances = {
                             viewModel.setHideBalances(!uiState.preferences.hideBalances)
@@ -341,6 +347,7 @@ private fun MeridianAppShell(
                         uiState = uiState,
                         lookupState = lookupState,
                         vaultState = vaultState,
+                        securityTelemetry = securityTelemetry,
                         openAddSheetImmediately = openProfileAddSheet,
                         onConsumedOpenAddSheet = { openProfileAddSheet = false },
                         holdingToEditImmediately = pendingEditHolding,
@@ -355,6 +362,8 @@ private fun MeridianAppShell(
                         onEquityMeanReversionChanged = viewModel::setEquityMeanReversionEnabled,
                         onRealEstateStabilizationChanged = viewModel::setRealEstateStabilizationEnabled,
                         onCryptoHalvingConfigChanged = viewModel::setCryptoHalvingConfig,
+                        onTargetAllocationEnabledChanged = viewModel::setTargetAllocationEnabled,
+                        onTargetAllocationsChanged = viewModel::setTargetAllocations,
                         onTickerQueryChanged = viewModel::onTickerQueryChanged,
                         onFetchProjection = viewModel::fetchProjectionForSymbol,
                         onLookupRealEstate = viewModel::lookupRealEstateValuation,
@@ -376,6 +385,8 @@ private fun MeridianAppShell(
                         onAutoLockSecondsChanged = viewModel::setAutoLockSeconds,
                         onCreateEncryptedBackup = viewModel::createEncryptedBackupBytes,
                         onRestoreEncryptedBackup = viewModel::restoreEncryptedBackup,
+                        onExportCsv = viewModel::exportPortfolioCsv,
+                        onImportCsv = viewModel::importPortfolioCsv,
                         onShowNotice = viewModel::showNotice
                     )
                 }

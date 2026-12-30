@@ -74,8 +74,11 @@ import com.meridian.finance.domain.model.CurrencyCode
 import com.meridian.finance.domain.model.PropertyCountry
 import com.meridian.finance.domain.model.RealEstateLookupResult
 import com.meridian.finance.domain.model.ThemeMode
+import com.meridian.finance.domain.csv.CsvImportResult
+import com.meridian.finance.domain.csv.PortfolioCsvCodec
 import com.meridian.finance.security.EncryptedBackupManager
 import com.meridian.finance.security.EnvelopeCryptoEngine
+import com.meridian.finance.security.SecurityTelemetrySnapshot
 import com.meridian.finance.security.VaultSessionState
 import com.meridian.finance.ui.AssetLookupUiState
 import com.meridian.finance.ui.MeridianUiState
@@ -116,6 +119,7 @@ fun ProfileScreen(
     uiState: MeridianUiState,
     lookupState: AssetLookupUiState,
     vaultState: VaultSessionState,
+    securityTelemetry: SecurityTelemetrySnapshot,
     openAddSheetImmediately: Boolean,
     onConsumedOpenAddSheet: () -> Unit,
     holdingToEditImmediately: AssetHolding?,
@@ -130,6 +134,8 @@ fun ProfileScreen(
     onEquityMeanReversionChanged: (Boolean) -> Unit,
     onRealEstateStabilizationChanged: (Boolean) -> Unit,
     onCryptoHalvingConfigChanged: (CryptoHalvingConfig) -> Unit,
+    onTargetAllocationEnabledChanged: (Boolean) -> Unit,
+    onTargetAllocationsChanged: (Map<AssetClass, Double>) -> Unit,
     onTickerQueryChanged: (String, AssetClass) -> Unit,
     onFetchProjection: (String, AssetClass, (AssetLookupResult) -> Unit) -> Unit,
     onLookupRealEstate: (String, PropertyCountry, (RealEstateLookupResult) -> Unit) -> Unit,
@@ -151,6 +157,8 @@ fun ProfileScreen(
     onAutoLockSecondsChanged: (Int) -> Unit,
     onCreateEncryptedBackup: (CharArray, (Result<ByteArray>) -> Unit) -> Unit,
     onRestoreEncryptedBackup: (ByteArray, CharArray, Boolean, (Result<Int>) -> Unit) -> Unit,
+    onExportCsv: ((Result<String>) -> Unit) -> Unit,
+    onImportCsv: (String, Boolean, (Result<CsvImportResult>) -> Unit) -> Unit,
     onShowNotice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -164,6 +172,7 @@ fun ProfileScreen(
     var expandedVestingGroups by remember { mutableStateOf(setOf<String>()) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showSecurityTelemetry by remember { mutableStateOf(false) }
 
     var showCreatePinDialog by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
@@ -175,6 +184,9 @@ fun ProfileScreen(
     var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
     var pendingImportBytes by remember { mutableStateOf<ByteArray?>(null) }
     var importBackupError by remember { mutableStateOf<String?>(null) }
+
+    var pendingExportCsv by remember { mutableStateOf<String?>(null) }
+    var pendingImportCsv by remember { mutableStateOf<String?>(null) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -225,6 +237,53 @@ fun ProfileScreen(
             pendingImportBytes = bytes
         }.onFailure { err ->
             onShowNotice(err.message ?: "Unable to read backup file")
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri: Uri? ->
+        val csv = pendingExportCsv
+        pendingExportCsv = null
+        if (uri == null || csv == null) return@rememberLauncherForActivityResult
+        val written = runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(csv.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: error("Unable to open CSV destination")
+        }
+        if (written.isSuccess) {
+            onShowNotice("Portfolio CSV exported")
+        } else {
+            onShowNotice(written.exceptionOrNull()?.message ?: "Failed to export CSV")
+        }
+    }
+
+    val importCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val readResult = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > PortfolioCsvCodec.MAX_CSV_BYTES) {
+                        error("CSV file exceeds the 2 MB limit")
+                    }
+                    buffer.write(chunk, 0, read)
+                }
+                buffer.toString(Charsets.UTF_8.name())
+            } ?: error("Unable to read selected CSV")
+        }
+        readResult.onSuccess { text ->
+            pendingImportCsv = text
+        }.onFailure { err ->
+            onShowNotice(err.message ?: "Unable to read CSV file")
         }
     }
 
@@ -533,6 +592,16 @@ fun ProfileScreen(
                 onEquityMeanReversionChanged = onEquityMeanReversionChanged,
                 onRealEstateStabilizationChanged = onRealEstateStabilizationChanged,
                 onCryptoHalvingConfigChanged = onCryptoHalvingConfigChanged
+            )
+        }
+
+        // Target Allocation & Rebalance Drift Card
+        item {
+            TargetAllocationCard(
+                enabled = prefs.targetAllocationEnabled,
+                targets = prefs.targetAllocations,
+                onEnabledChanged = onTargetAllocationEnabledChanged,
+                onSaveTargets = onTargetAllocationsChanged
             )
         }
 
@@ -1050,6 +1119,67 @@ fun ProfileScreen(
                         }
                     }
                 }
+
+                HorizontalDivider(
+                    color = extended.cardBorder.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                // Expandable Hardware Security Telemetry Inspector (Security Lab)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showSecurityTelemetry = !showSecurityTelemetry }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hardware Security Telemetry",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (securityTelemetry.deviceStrongBoxSupported) {
+                                "StrongBox SE supported · Inspect live KeyInfo & cipher posture"
+                            } else {
+                                "Hardware TEE keystore · Inspect live KeyInfo & cipher posture"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = if (showSecurityTelemetry) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = if (showSecurityTelemetry) "Collapse telemetry" else "Expand telemetry",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = showSecurityTelemetry) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(extended.subtleSurface)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TelemetryRow("Device Hardware SE", if (securityTelemetry.deviceStrongBoxSupported) "StrongBox Available" else "TEE Hardware")
+                        TelemetryRow("Biometric Key", securityTelemetry.biometricKeyBacking)
+                        TelemetryRow("PIN Pepper Key", securityTelemetry.pepperKeyBacking)
+                        TelemetryRow("Biometric Sensor", securityTelemetry.biometricStatusLabel)
+                        TelemetryRow("Database Cipher", securityTelemetry.databaseCipherSpec)
+                        TelemetryRow("Key Derivation", securityTelemetry.kdfSpec)
+                        TelemetryRow("FLAG_SECURE", if (securityTelemetry.flagSecureActive) "Enforced" else "Optional / Off")
+                        TelemetryRow("Cooldown Policy", securityTelemetry.cooldownPolicyLabel)
+                        TelemetryRow("Runtime Build", securityTelemetry.buildPostureLabel)
+                    }
+                }
             }
         }
 
@@ -1135,6 +1265,36 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Import Backup")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MeridianOutlinedButton(
+                        onClick = {
+                            onExportCsv { res ->
+                                res.onSuccess { csv ->
+                                    pendingExportCsv = csv
+                                    val todayStr = LocalDate.now().toString()
+                                    exportCsvLauncher.launch("meridian-holdings-$todayStr.csv")
+                                }.onFailure { err ->
+                                    onShowNotice(err.message ?: "Failed to generate CSV")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Export CSV")
+                    }
+                    MeridianOutlinedButton(
+                        onClick = { importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Import CSV")
                     }
                 }
 
@@ -1296,6 +1456,55 @@ fun ProfileScreen(
                 MeridianOutlinedButton(
                     onClick = { showClearConfirm = false },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingImportCsv?.let { csvRaw ->
+        MeridianAlertDialog(
+            onDismissRequest = { pendingImportCsv = null },
+            title = "Import Holdings CSV",
+            text = {
+                Text(
+                    text = "Choose whether to merge imported rows alongside your existing holdings or replace your current portfolio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MeridianOutlinedButton(
+                        onClick = {
+                            pendingImportCsv = null
+                            onImportCsv(csvRaw, true) { res ->
+                                res.onFailure { onShowNotice(it.message ?: "CSV import failed") }
+                            }
+                        },
+                        isDestructive = true,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text("Replace All")
+                    }
+                    MeridianPrimaryButton(
+                        onClick = {
+                            pendingImportCsv = null
+                            onImportCsv(csvRaw, false) { res ->
+                                res.onFailure { onShowNotice(it.message ?: "CSV import failed") }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text("Merge")
+                    }
+                }
+            },
+            dismissButton = {
+                MeridianOutlinedButton(
+                    onClick = { pendingImportCsv = null },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Text("Cancel")
                 }
@@ -1937,6 +2146,210 @@ private fun ProjectionRulesCard(
     }
 }
 
+@Composable
+private fun TelemetryRow(
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.45f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TargetAllocationCard(
+    enabled: Boolean,
+    targets: Map<AssetClass, Double>,
+    onEnabledChanged: (Boolean) -> Unit,
+    onSaveTargets: (Map<AssetClass, Double>) -> Unit
+) {
+    val extended = LocalMeridianColors.current
+    var draftTexts by remember(targets) {
+        mutableStateOf(
+            AssetClass.entries.associateWith { ac ->
+                val v = targets[ac] ?: 0.0
+                if (v % 1.0 == 0.0) String.format(Locale.US, "%.0f", v)
+                else String.format(Locale.US, "%.1f", v)
+            }
+        )
+    }
+    var targetError by remember { mutableStateOf<String?>(null) }
+    val parsedSum = AssetClass.entries.sumOf { ac ->
+        (draftTexts[ac]?.trim()?.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+    }
+
+    SleekCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Target Allocation & Drift",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Compare actual portfolio weights against your target mix",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            MeridianSwitch(
+                checked = enabled,
+                onCheckedChange = onEnabledChanged
+            )
+        }
+
+        AnimatedVisibility(visible = enabled) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Quick portfolio presets
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val presets = listOf(
+                        "Growth" to mapOf(
+                            AssetClass.STOCK_ETF to 60.0,
+                            AssetClass.CRYPTO to 15.0,
+                            AssetClass.CASH_HYSA to 5.0,
+                            AssetClass.BOND_CUSTOM to 5.0,
+                            AssetClass.REAL_ESTATE to 5.0,
+                            AssetClass.RETIREMENT_401K to 10.0
+                        ),
+                        "Balanced" to mapOf(
+                            AssetClass.STOCK_ETF to 45.0,
+                            AssetClass.CRYPTO to 5.0,
+                            AssetClass.CASH_HYSA to 15.0,
+                            AssetClass.BOND_CUSTOM to 15.0,
+                            AssetClass.REAL_ESTATE to 10.0,
+                            AssetClass.RETIREMENT_401K to 10.0
+                        ),
+                        "Conservative" to mapOf(
+                            AssetClass.STOCK_ETF to 30.0,
+                            AssetClass.CRYPTO to 0.0,
+                            AssetClass.CASH_HYSA to 25.0,
+                            AssetClass.BOND_CUSTOM to 25.0,
+                            AssetClass.REAL_ESTATE to 10.0,
+                            AssetClass.RETIREMENT_401K to 10.0
+                        )
+                    )
+                    presets.forEach { (presetName, presetMap) ->
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    draftTexts = presetMap.mapValues { (_, v) ->
+                                        String.format(Locale.US, "%.0f", v)
+                                    }
+                                    targetError = null
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, extended.cardBorder)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = presetName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                AssetClass.entries.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { ac ->
+                            MeridianTextField(
+                                value = draftTexts[ac] ?: "0",
+                                onValueChange = { next ->
+                                    draftTexts = draftTexts + (ac to next)
+                                    targetError = null
+                                },
+                                label = "${ac.shortLabel} (%)",
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                val isSumValid = kotlin.math.abs(parsedSum - 100.0) <= 0.15
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Total: ${String.format(Locale.US, "%.1f%%", parsedSum)} (must equal 100%)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (isSumValid) extended.positive else extended.negative
+                    )
+                    MeridianPrimaryButton(
+                        onClick = {
+                            if (!isSumValid) {
+                                targetError = "Target percentages must total 100% (currently ${String.format(Locale.US, "%.1f%%", parsedSum)})"
+                            } else {
+                                targetError = null
+                                val parsed = AssetClass.entries.associateWith { ac ->
+                                    (draftTexts[ac]?.trim()?.toDoubleOrNull() ?: 0.0).coerceIn(0.0, 100.0)
+                                }
+                                onSaveTargets(parsed)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Text("Save Targets")
+                    }
+                }
+
+                targetError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddEditAssetSheetContent(
@@ -1984,6 +2397,26 @@ private fun AddEditAssetSheetContent(
                 initialHolding != null && initialHolding.manualUnitPriceUsd > 0.0 ->
                     String.format(Locale.US, "%.2f", initialHolding.manualUnitPriceUsd)
                 !assetClass.isMarketTracked && assetClass != AssetClass.REAL_ESTATE && assetClass != AssetClass.RETIREMENT_401K -> "1.00"
+                else -> ""
+            }
+        )
+    }
+    var averageCostText by remember(initialHolding) {
+        mutableStateOf(
+            if (initialHolding != null && initialHolding.averageCostUsd > 0.0) {
+                String.format(Locale.US, "%.2f", initialHolding.averageCostUsd)
+            } else {
+                ""
+            }
+        )
+    }
+    var buyPriceText by remember(initialHolding) {
+        mutableStateOf(
+            when {
+                initialHolding != null && initialHolding.lastClosePriceUsd > 0.0 ->
+                    String.format(Locale.US, "%.2f", initialHolding.lastClosePriceUsd)
+                initialHolding != null && initialHolding.manualUnitPriceUsd > 0.0 ->
+                    String.format(Locale.US, "%.2f", initialHolding.manualUnitPriceUsd)
                 else -> ""
             }
         )
@@ -2946,6 +3379,53 @@ private fun AddEditAssetSheetContent(
                 )
             }
 
+            if (initialHolding != null && quantityEditMode == QuantityEditMode.BUY_ADD) {
+                MeridianTextField(
+                    value = buyPriceText,
+                    onValueChange = { buyPriceText = it },
+                    label = "Buy Price per Unit (USD, optional)",
+                    supportingText = {
+                        val buyQty = parsedInputQty?.takeIf { it > 0.0 }
+                        val buyPx = buyPriceText.trim().toDoubleOrNull()
+                            ?: unitPriceText.trim().toDoubleOrNull()
+                            ?: initialHolding.lastClosePriceUsd
+                        if (buyQty != null && buyPx > 0.0) {
+                            val newAvg = PortfolioCalculator.computeWeightedAverageCost(
+                                oldQuantity = initialHolding.quantity,
+                                oldAverageCostUsd = initialHolding.averageCostUsd,
+                                buyQuantity = buyQty,
+                                buyPriceUsd = buyPx
+                            )
+                            Text(
+                                text = "New weighted avg cost: \$${String.format(Locale.US, "%.2f", newAvg)} / unit",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                            )
+                        } else {
+                            Text(
+                                text = "Automatically updates your weighted average cost basis",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                MeridianTextField(
+                    value = averageCostText,
+                    onValueChange = { averageCostText = it },
+                    label = "Avg Cost Basis per Unit (USD, optional)",
+                    supportingText = {
+                        Text(
+                            text = "Enables Unrealized P&L & Total Return on Dashboard",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
             if (initialHolding != null && quantityEditMode != QuantityEditMode.SET_TOTAL) {
                 val opSymbol = if (quantityEditMode == QuantityEditMode.BUY_ADD) "+" else "−"
                 val previewText = if (parsedInputQty != null && parsedInputQty > 0.0 && resultingQuantity != null) {
@@ -3271,6 +3751,27 @@ private fun AddEditAssetSheetContent(
                                 is401k -> if (isRoth401k) "Roth 401(k) Plan" else "Traditional 401(k) Plan"
                                 else -> normalizedSymbol
                             }
+                            val finalAverageCostUsd = when {
+                                isBalanceAsset -> averageCostText.trim().toDoubleOrNull()?.coerceAtLeast(0.0)
+                                    ?: (initialHolding?.averageCostUsd ?: 0.0)
+                                initialHolding != null && quantityEditMode == QuantityEditMode.BUY_ADD -> {
+                                    val buyQty = (inputQty ?: 0.0).coerceAtLeast(0.0)
+                                    val buyPx = buyPriceText.trim().toDoubleOrNull()
+                                        ?: unitPrice.takeIf { it > 0.0 }
+                                        ?: initialHolding.lastClosePriceUsd
+                                    if (buyQty > 0.0 && buyPx > 0.0) {
+                                        PortfolioCalculator.computeWeightedAverageCost(
+                                            oldQuantity = initialHolding.quantity,
+                                            oldAverageCostUsd = initialHolding.averageCostUsd,
+                                            buyQuantity = buyQty,
+                                            buyPriceUsd = buyPx
+                                        )
+                                    } else {
+                                        initialHolding.averageCostUsd
+                                    }
+                                }
+                                else -> averageCostText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                            }
                             onSave(
                                 AssetHolding(
                                     id = initialHolding?.id ?: 0L,
@@ -3307,7 +3808,8 @@ private fun AddEditAssetSheetContent(
                                         ((earlyPenPct ?: 10.0) / 100.0).coerceIn(0.0, 0.90)
                                     } else {
                                         0.10
-                                    }
+                                    },
+                                    averageCostUsd = finalAverageCostUsd
                                 )
                             )
                         }
